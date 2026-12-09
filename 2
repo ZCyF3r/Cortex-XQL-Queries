@@ -1,0 +1,29 @@
+// NemesIIS Exploitation
+// Code injected through NemesIIS runs inside w3wp.exe, so every OS command it issues is a w3wp child. Flags children whose command line carries the NemesIIS marker, touches ASP.NET machine keys (validationKey/decryptionKey in web.config, the AutoGenKeyV4 registry value, aspnet_regiis config decryption), or runs host/domain enumeration.
+// MITRE: T1190 — Exploit Public-Facing Application / T1552.001 — Credentials In Files / T1082, T1087 — Discovery
+
+
+dataset = xdr_data
+| filter event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+| filter lowercase(actor_process_image_name) = "w3wp.exe"
+     or lowercase(causality_actor_process_image_name) = "w3wp.exe"
+| alter cmd = lowercase(action_process_image_command_line),
+        child = lowercase(action_process_image_name),
+        //app_pool = arrayindex(regextract(coalesce(actor_process_command_line, causality_actor_process_command_line), "(?i)-ap\s+\"([^\"]+)\""), 0)
+| alter
+    is_nemesiis_marker = if(cmd ~= "neme?s?iis", "YES", "NO"),
+    is_machinekey = if(cmd ~= "(machinekey|validationkey|decryptionkey|autogenkey|machinekeysection|aspnet_regiis.*-pd|get-webconfiguration.*machinekey|appcmd.*machinekey)"
+                             or (cmd ~= "web\.config" and cmd ~= "(type |get-content|gc |cat |findstr|select-string|copy |xcopy|certutil.*-encode|compress-archive)"), "YES", "NO"),
+    is_enum = if(child in ("whoami.exe", "nltest.exe", "systeminfo.exe", "ipconfig.exe", "tasklist.exe", "quser.exe",
+                                      "hostname.exe", "netstat.exe", "arp.exe", "nslookup.exe", "adfind.exe")
+                             or cmd ~= "(whoami|net1?(\.exe)?\s+(user|group|localgroup|accounts|view|share|session)|nltest|systeminfo|ipconfig|tasklist|query user|quser|netstat|get-wmiobject|get-ciminstance|win32_|get-aduser|get-addomain|dsquery|appcmd.*list|get-website|get-iissite|dir\s+[a-z]:\\|get-childitem)", "YES", "NO")
+| filter is_nemesiis_marker = "YES" or is_machinekey = "YES" or is_enum = "YES"
+//| filter coalesce(app_pool, "") not in ("<app-pool-that-runs-scripts>")
+| alter severity = if(
+    is_machinekey = "YES" and is_nemesiis_marker = "YES", "CRITICAL - NemesIIS marker + machine key theft",
+    is_machinekey = "YES", "CRITICAL - ASP.NET machine key access from IIS worker",
+    is_nemesiis_marker = "YES",  "HIGH - NemesIIS marker in w3wp child command line",
+    "HIGH - enumeration from IIS worker")
+//| filter agent_hostname = ""
+| fields _time, severity, agent_hostname, app_pool, is_nemesiis_marker, is_machinekey, is_enum, child, action_process_image_command_line, actor_process_image_name, actor_effective_username, causality_actor_process_image_name, action_process_image_sha256, actor_process_instance_id, causality_actor_process_instance_id
+| sort desc _time
