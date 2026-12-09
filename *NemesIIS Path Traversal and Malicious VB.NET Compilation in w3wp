@@ -1,0 +1,58 @@
+// NemesIIS Path Traversal and Malicious VB.NET Compilation in w3wp
+// MITRE: T1190 — Exploit Public-Facing Application / T1027.004 — Compile After Delivery / T1620 — Reflective Code Loading
+
+
+config timeframe = 21d
+| dataset = xdr_data
+| filter (event_type = ENUM.FILE and lowercase(actor_process_image_name) = "w3wp.exe")
+      or (event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START and lowercase(actor_process_image_name) = "w3wp.exe")
+      or (event_type = ENUM.LOAD_IMAGE and lowercase(actor_process_image_name) = "w3wp.exe")
+| alter
+    fpath = lowercase(action_file_path),
+    modpath = lowercase(action_module_path),
+    child = lowercase(action_process_image_name),
+    childcmd = lowercase(action_process_image_command_line),
+    app_pool = arrayindex(regextract(actor_process_command_line, "(?i)-ap\s+\"([^\"]+)\""), 0)
+| alter stage = if(
+    event_type = ENUM.FILE and fpath ~= "\\windows\\winsxs\\.*\.(aspx|ascx|asmx|ashx|master)$", "1_WINSXS_TRAVERSAL",
+    event_type = ENUM.PROCESS and childcmd contains "winsxs", "1_WINSXS_TRAVERSAL",
+    event_type = ENUM.PROCESS and child = "vbc.exe", "2_VB_COMPILE",
+    event_type = ENUM.PROCESS and child = "csc.exe", "2_CS_COMPILE",
+    event_type = ENUM.LOAD_IMAGE and modpath ~= "\\temporary asp\.net files\\.*\\app_web_[^\\]+\.dll$", "3_APPWEB_LOAD",
+    null)
+| filter stage != null
+| alter
+    is_traversal = if(stage = "1_WINSXS_TRAVERSAL", 1, 0),
+    is_vb = if(stage = "2_VB_COMPILE", 1, 0),
+    is_load = if(stage = "3_APPWEB_LOAD", 1, 0),
+    post_disclosure = if(_time >= parse_timestamp("%Y-%m-%d %H:%M:%S", "2026-12-08 00:00:00"), 1, 0)
+| alter
+    vb_before = if(is_vb = 1 and post_disclosure = 0, 1, 0),
+    vb_after = if(is_vb = 1 and post_disclosure = 1, 1, 0),
+    trav_after = if(is_traversal = 1 and post_disclosure = 1, 1, 0),
+    load_after = if(is_load = 1 and post_disclosure = 1, 1, 0)
+| comp
+    sum(trav_after) as winsxs_traversals,
+    sum(vb_after) as vb_compiles_since_dec8,
+    sum(vb_before) as vb_compiles_baseline,
+    sum(load_after) as appweb_loads_since_dec8,
+    values(if(is_traversal = 1, coalesce(action_file_path, action_process_image_command_line), null)) as traversal_evidence,
+    values(if(is_vb = 1 and post_disclosure = 1, action_process_image_command_line, null)) as vbc_cmdlines,
+    values(if(is_load = 1 and post_disclosure = 1, action_module_path, null)) as loaded_assemblies,
+    values(app_pool) as app_pools,
+    min(if(post_disclosure = 1, _time, null)) as first_seen,
+    max(_time) as last_seen
+  by agent_hostname
+| filter winsxs_traversals > 0 or vb_compiles_since_dec8 > 0
+| alter severity = if(
+    winsxs_traversals > 0 and vb_compiles_since_dec8 > 0, "CRITICAL - WinSxS traversal + VB.NET compile (exploit chain)",
+    winsxs_traversals > 0, "HIGH - w3wp touched an .aspx under WinSxS",
+    vb_compiles_baseline = 0 and appweb_loads_since_dec8 > 0, "HIGH - first VB.NET compile + App_Web load since disclosure (no VB baseline)",
+    vb_compiles_baseline = 0, "MEDIUM - first VB.NET compile since disclosure (no VB baseline)",
+    "LOW - VB.NET compile on host with VB baseline")
+// Hosts with routine VB.NET apps and no traversal are noise — comment out to see them
+| filter severity != "LOW - VB.NET compile on host with VB baseline"
+//| filter agent_hostname = ""
+| fields severity, agent_hostname, app_pools, winsxs_traversals, vb_compiles_since_dec8, vb_compiles_baseline,
+         appweb_loads_since_dec8, traversal_evidence, vbc_cmdlines, loaded_assemblies, first_seen, last_seen
+| sort asc severity
