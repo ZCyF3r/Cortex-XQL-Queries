@@ -18,12 +18,31 @@ dataset = xdr_data
                                       "hostname.exe", "netstat.exe", "arp.exe", "nslookup.exe", "adfind.exe")
                              or cmd ~= "(whoami|net1?(\.exe)?\s+(user|group|localgroup|accounts|view|share|session)|nltest|systeminfo|ipconfig|tasklist|query user|quser|netstat|get-wmiobject|get-ciminstance|win32_|get-aduser|get-addomain|dsquery|appcmd.*list|get-website|get-iissite|dir\s+[a-z]:\\|get-childitem)", "YES", "NO")
 | filter is_nemesiis_marker = "YES" or is_machinekey = "YES" or is_enum = "YES"
-//| filter coalesce(app_pool, "") not in ("<app-pool-that-runs-scripts>")
+| alter
+    marker_hit = if(is_nemesiis_marker = "YES", 1, 0),
+    mk_hit     = if(is_machinekey = "YES", 1, 0),
+    enum_hit   = if(is_enum = "YES", 1, 0),
+    w3wp_pid   = if(lowercase(actor_process_image_name) = "w3wp.exe", actor_process_instance_id, causality_actor_process_instance_id)
+| comp
+    sum(marker_hit) as marker_events,
+    sum(mk_hit) as machinekey_events,
+    sum(enum_hit) as enum_events,
+    count() as total_events,
+    values(if(is_nemesiis_marker = "YES", action_process_image_command_line, null)) as marker_cmds,
+    values(if(is_machinekey = "YES", action_process_image_command_line, null)) as machinekey_cmds,
+    values(if(is_enum = "YES", action_process_image_command_line, null)) as enum_cmds,
+    values(child) as child_processes,
+    values(actor_effective_username) as run_as,
+    values(w3wp_pid) as w3wp_instances,
+    min(_time) as first_seen,
+    max(_time) as last_seen
+  by agent_hostname
+| filter marker_events > 0 or machinekey_events > 0
 | alter severity = if(
-    is_machinekey = "YES" and is_nemesiis_marker = "YES", "CRITICAL - NemesIIS marker + machine key theft",
-    is_machinekey = "YES", "CRITICAL - ASP.NET machine key access from IIS worker",
-    is_nemesiis_marker = "YES",  "HIGH - NemesIIS marker in w3wp child command line",
-    "HIGH - enumeration from IIS worker")
+    marker_events > 0 and machinekey_events > 0 and enum_events > 0, "CRITICAL - NemesIIS exploitation + machine key theft + recon",
+    marker_events > 0 and machinekey_events > 0, "CRITICAL - NemesIIS exploitation + machine key theft",
+    machinekey_events > 0, "CRITICAL - machine key access from IIS worker (no marker)",
+    enum_events > 0, "HIGH - NemesIIS exploitation + recon",
+    "HIGH - NemesIIS marker only")
 //| filter agent_hostname = ""
-| fields _time, severity, agent_hostname, app_pool, is_nemesiis_marker, is_machinekey, is_enum, child, action_process_image_command_line, actor_process_image_name, actor_effective_username, causality_actor_process_image_name, action_process_image_sha256, actor_process_instance_id, causality_actor_process_instance_id
-| sort desc _time
+| fields severity, agent_hostname, app_pool, marker_events, machinekey_events, enum_events, total_events, marker_cmds, machinekey_cmds, enum_cmds, child_processes, run_as, w3wp_instances, first_seen, last_seen
