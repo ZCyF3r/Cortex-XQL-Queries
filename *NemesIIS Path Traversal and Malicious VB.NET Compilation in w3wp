@@ -2,7 +2,7 @@
 // MITRE: T1190 — Exploit Public-Facing Application / T1027.004 — Compile After Delivery / T1620 — Reflective Code Loading
 
 
-config timeframe = 21d
+config timeframe = 2d
 | dataset = xdr_data
 | filter (event_type = ENUM.FILE and lowercase(actor_process_image_name) = "w3wp.exe")
       or (event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START and lowercase(actor_process_image_name) = "w3wp.exe")
@@ -50,7 +50,6 @@ config timeframe = 21d
     vb_compiles_baseline = 0 and appweb_loads_since_dec8 > 0, "HIGH - first VB.NET compile + App_Web load since disclosure (no VB baseline)",
     vb_compiles_baseline = 0, "MEDIUM - first VB.NET compile since disclosure (no VB baseline)",
     "LOW - VB.NET compile on host with VB baseline")
-// Hosts with routine VB.NET apps and no traversal are noise — comment out to see them
 | filter severity != "LOW - VB.NET compile on host with VB baseline"
 //| filter agent_hostname = ""
 | fields severity, agent_hostname, app_pools, winsxs_traversals, vb_compiles_since_dec8, vb_compiles_baseline,
