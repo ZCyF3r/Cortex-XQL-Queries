@@ -1,0 +1,57 @@
+// IIS2Bleed - ASP.NET ViewState Deserialization RCE from Leaked machineKey
+// IIS2Bleed is an HTTP.sys HTTP/2-HTTP/3 multi-range over-read that can leak web.config including an explicit machineKey. With the key, the attacker signs a malicious __VIEWSTATE that ASP.NET deserializes, running code as the app pool identity. 
+// MITRE: T1190 — Exploit Public-Facing Application / T1552.001 Credentials In Files / T1059 — Command and Scripting Interpreter
+
+
+config timeframe = 7d
+| dataset = xdr_data
+| filter (event_type = ENUM.EVENT_LOG and action_evtlog_event_id in (1316, 1309))
+      or (event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+          and lowercase(actor_process_image_name) = "w3wp.exe"
+          and lowercase(action_process_image_name) in (
+              "cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "net.exe", "net1.exe", "nltest.exe",
+              "systeminfo.exe", "tasklist.exe", "ipconfig.exe", "certutil.exe", "bitsadmin.exe", "curl.exe",
+              "rundll32.exe", "regsvr32.exe", "mshta.exe", "wmic.exe", "reg.exe", "schtasks.exe", "sc.exe",
+              "cscript.exe", "wscript.exe", "netsh.exe", "quser.exe", "query.exe"))
+| alter msg = to_string(action_evtlog_message)
+| filter event_type = ENUM.PROCESS
+      or msg ~= "(?i)(viewstate|objectstateformatter|losformatter|binaryformatter|typeconfusedelegate|textformattingrunproperties|objectdataprovider|serializationexception)"
+| alter
+    vs_reason = arrayindex(regextract(msg, "(?i)Reason:\s*([^\r\n]+)"), 0),
+    client_ip = coalesce(arrayindex(regextract(msg, "(?i)Client IP:\s*([0-9a-f\.:]+)"), 0),
+                          arrayindex(regextract(msg, "(?i)User host address:\s*([0-9a-f\.:]+)"), 0)),
+    req_path = coalesce(arrayindex(regextract(msg, "(?i)Request path:\s*(\S+)"), 0),
+                          arrayindex(regextract(msg, "(?i)\n\s*Path:\s*(\S+)"), 0)),
+    exc_type = arrayindex(regextract(msg, "(?i)Exception type:\s*(\S+)"), 0),
+    app_pool = arrayindex(regextract(actor_process_command_line, "(?i)-ap\s+\"([^\"]+)\""), 0)
+| alter
+    vs_key_valid = if(event_type = ENUM.EVENT_LOG and msg ~= "(?i)viewstate was invalid", 1, 0),
+    vs_mac_fail = if(event_type = ENUM.EVENT_LOG and msg ~= "(?i)(failed integrity check|validation of viewstate mac failed|mac.*fail)", 1, 0),
+    deser_error = if(event_type = ENUM.EVENT_LOG and action_evtlog_event_id = 1309, 1, 0),
+    w3wp_exec = if(event_type = ENUM.PROCESS, 1, 0),
+    exec_cmd = if(event_type = ENUM.PROCESS, action_process_image_command_line, null)
+| comp
+    sum(vs_key_valid) as viewstate_key_valid,
+    sum(vs_mac_fail) as viewstate_mac_failures,
+    sum(deser_error) as deserialization_errors,
+    sum(w3wp_exec) as w3wp_child_execs,
+    values(client_ip) as attacker_ips,
+    values(req_path) as target_pages,
+    values(vs_reason) as viewstate_reasons,
+    values(exc_type) as exception_types,
+    values(exec_cmd) as executed_commands,
+    values(action_process_username) as run_as,
+    values(app_pool) as app_pools
+  by _time, agent_hostname
+| filter viewstate_key_valid > 0 or deserialization_errors > 0
+      or (viewstate_mac_failures >= 10)
+//| filter viewstate_key_valid > 0 or deserialization_errors > 0 or viewstate_mac_failures > 0 or w3wp_child_execs > 0
+| alter severity = if(
+    (viewstate_key_valid > 0 or deserialization_errors > 0) and w3wp_child_execs > 0, "CRITICAL - forged ViewState followed by w3wp execution (RCE)",
+    viewstate_key_valid > 0, "HIGH - MAC-valid ViewState failed to deserialize (attacker holds machineKey)",
+    deserialization_errors > 0, "HIGH - deserialization exception in ASP.NET (gadget payload)",
+    viewstate_mac_failures > 0 and w3wp_child_execs > 0, "HIGH - ViewState MAC failures + w3wp execution same hour",
+    "MEDIUM - ViewState MAC failure burst (key guessing / probing)")
+//| filter agent_hostname = ""
+| fields _time, severity, agent_hostname, app_pools, viewstate_key_valid, viewstate_mac_failures, deserialization_errors, w3wp_child_execs, attacker_ips, target_pages, viewstate_reasons, exception_types, executed_commands, run_as
+| sort asc severity
