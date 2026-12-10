@@ -1,55 +1,41 @@
-config timeframe = 7d
-| dataset = <iis_w3c_dataset>                     // TUNE: your IIS log dataset
-| alter r = coalesce(to_string(_raw_log), to_string(raw_log))
-| filter r ~= "(~[0-9]|\s206\s|\"206\"|:\s*206\b)"
+config timeframe = 2d
+| dataset = xdr_data
+| filter event_type = ENUM.EVENT_LOG and action_evtlog_event_id in (1001, 41, 6008, 5011, 5009, 5002)
+| filter agent_hostname in (
+    dataset = xdr_data
+    | filter event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+    | filter lowercase(action_process_image_name) = "w3wp.exe"
+    | fields agent_hostname)
+| alter msg  = lowercase(to_string(action_evtlog_message)),
+        aedf = to_string(action_evtlog_data_fields)
+| filter action_evtlog_event_id != 1001 or msg contains "bugcheck"
 | alter
-    uri       = coalesce(arrayindex(regextract(r, "(?i)\"?cs[-_]uri[-_]stem\"?\s*[:=]\s*\"?([^\"\s,]+)"), 0),
-                         arrayindex(regextract(r, "(?i)\s(?:GET|HEAD|POST|OPTIONS)\s(\S+)\s"), 0)),
-    status    = coalesce(arrayindex(regextract(r, "(?i)\"?sc[-_]status\"?\s*[:=]\s*\"?(\d{3})"), 0),
-                         arrayindex(regextract(r, "\s(\d{3})\s\d+\s\d+\s\d+\s*$"), 0)),
-    substatus = coalesce(arrayindex(regextract(r, "(?i)\"?sc[-_]substatus\"?\s*[:=]\s*\"?(\d+)"), 0),
-                         arrayindex(regextract(r, "\s\d{3}\s(\d+)\s\d+\s\d+\s*$"), 0)),
-    win32     = coalesce(arrayindex(regextract(r, "(?i)\"?sc[-_]win32[-_]status\"?\s*[:=]\s*\"?(\d+)"), 0),
-                         arrayindex(regextract(r, "\s\d{3}\s\d+\s(\d+)\s\d+\s*$"), 0)),
-    c_ip      = coalesce(arrayindex(regextract(r, "(?i)\"?c[-_]ip\"?\s*[:=]\s*\"?([0-9a-f\.:]+)"), 0),
-                         arrayindex(regextract(r, "(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"), 1)),   // W3C default: s-ip first, c-ip second
-    s_ip      = coalesce(arrayindex(regextract(r, "(?i)\"?s[-_]ip\"?\s*[:=]\s*\"?([0-9a-f\.:]+)"), 0),
-                         arrayindex(regextract(r, "(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"), 0)),
-    http_ver  = arrayindex(regextract(r, "(?i)(HTTP/[0-9.]+)"), 0)
+    bugcheck_hex = arrayindex(regextract(msg, "bugcheck was:\s*(0x[0-9a-f]+)"), 0),
+    bugcheck_dec = arrayindex(regextract(aedf, "\"(?i)BugcheckCode\":\s*\"?(\d+)"), 0),
+    pool_name = arrayindex(regextract(msg, "application pool '([^']+)'"), 0)
 | alter
-    is_shortname = if(uri ~= "~[0-9]", 1, 0),
-    is_webcfg_sn = if(lowercase(uri) ~= "/web~[0-9]\.con$", 1, 0)
-| alter
-    sn_404        = if(is_shortname = 1 and status = "404", 1, 0),
-    sn_exists     = if(is_shortname = 1 and win32 = "0", 1, 0),
-    partial_206   = if(status = "206", 1, 0),
-    sensitive_404 = if(status = "404" and substatus in ("3", "5", "7"), 1, 0)
-| alter
-    sn_time = if(sn_404 = 1, _time, null),
-    p_time  = if(partial_206 = 1, _time, null),
-    sn_uri  = if(is_shortname = 1, uri, null),
-    p_uri   = if(partial_206 = 1, uri, null)
-| bin _time span = 1h
+    is_3b = if(bugcheck_hex ~= "^0x0*3b$" or bugcheck_dec = "59", 1, 0),
+    is_12e = if(bugcheck_hex ~= "^0x0*12e$" or bugcheck_dec = "302", 1, 0),
+    is_unexpected = if(action_evtlog_event_id in (41, 6008), 1, 0),
+    is_pool_crash = if(action_evtlog_event_id in (5011, 5009, 5002), 1, 0)
 | comp
-    sum(sn_404) as shortname_404s,
-    sum(is_webcfg_sn) as webconfig_shortname_hits,
-    sum(sn_exists) as shortname_exists_hits,
-    sum(partial_206) as partial_206s,
-    sum(sensitive_404) as sensitive_404s,
-    min(sn_time) as first_shortname_404,
-    max(p_time) as last_206,
-    values(sn_uri) as shortname_uris,
-    values(p_uri) as partial_uris,
-    values(http_ver) as http_versions
-  by _time, s_ip, c_ip
-| filter shortname_404s > 0 and partial_206s > 0
-| filter last_206 >= first_shortname_404           // 206 came after the cache-prime probe
+    sum(is_12e) as bugcheck_12e,
+    sum(is_3b) as bugcheck_3b,
+    sum(is_unexpected) as unexpected_reboots,
+    sum(is_pool_crash) as app_pool_crashes,
+    values(bugcheck_hex) as bugcheck_codes,
+    values(pool_name) as crashed_pools,
+    values(action_evtlog_event_id) as event_ids,
+    min(_time) as first_seen,
+    max(_time) as last_seen
+  by agent_hostname
+| filter bugcheck_12e > 0 or bugcheck_3b > 0
+//| filter bugcheck_12e > 0 or bugcheck_3b > 0 or unexpected_reboots > 0   // include reboots with no bugcheck code
 | alter severity = if(
-    webconfig_shortname_hits > 0 and shortname_exists_hits > 0, "CRITICAL - WEB~1.CON hit on existing short name, then 206 (leak sequence)",
-    webconfig_shortname_hits > 0, "HIGH - WEB~1.CON probe followed by 206 to same client",
-    shortname_exists_hits > 0, "HIGH - existing 8.3 short name probed, then 206 to same client",
-    "MEDIUM - 8.3 short-name 404s + 206 from same client (could be a scanner)")
-//| filter c_ip = ""
-| fields _time, severity, s_ip, c_ip, shortname_404s, webconfig_shortname_hits, shortname_exists_hits, partial_206s,
-         sensitive_404s, first_shortname_404, last_206, shortname_uris, partial_uris, http_versions
+    bugcheck_12e > 0, "HIGH - 0x12E INVALID_MDL_RANGE on IIS host (http.sys fragment cache)",
+    bugcheck_3b >= 2, "HIGH - repeated 0x3B bugchecks on IIS host",
+    "MEDIUM - 0x3B bugcheck on IIS host (confirm HTTP.sys in dump)")
+//| filter agent_hostname = ""
+| fields severity, agent_hostname, bugcheck_12e, bugcheck_3b, unexpected_reboots, app_pool_crashes,
+         bugcheck_codes, crashed_pools, event_ids, first_seen, last_seen
 | sort asc severity
