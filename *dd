@@ -1,4 +1,9 @@
-config timeframe = 7d
+// IIS2Bleed ASP.NET ViewState Deserialization RCE from Leaked machineKey
+// IIS2Bleed is an HTTP.sys HTTP/2-HTTP/3 multi-range over-read that can leak web.config — including an explicit machineKey. With the key, the attacker signs a malicious __VIEWSTATE that ASP.NET deserializes, running code as the app pool identity.
+// MITRE: T1190 — Exploit Public-Facing Application / T1552.001 Credentials In Files / T1059 — Command and Scripting Interpreter
+
+
+config timeframe = 2d
 | dataset = xdr_data
 | filter (event_type = ENUM.EVENT_LOG and action_evtlog_event_id in (1316, 1309))
       or (event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
@@ -11,7 +16,8 @@ config timeframe = 7d
               "csc.exe", "vbc.exe"))
       or (event_type = ENUM.FILE and event_sub_type in (ENUM.FILE_CREATE_NEW, ENUM.FILE_WRITE, ENUM.FILE_RENAME)
           and (lowercase(actor_process_image_name) = "w3wp.exe" or lowercase(causality_actor_process_image_name) = "w3wp.exe")
-          and lowercase(action_file_path) ~= "^[a-z]:\\windows\\temp\\[^\\]{1,8}\\")
+          and lowercase(action_file_path) ~= "^[a-z]:\\windows\\temp\\[^\\]{1,8}\\"
+          and lowercase(action_file_extension) in ("exe", "dll", "ps1", "bat", "cmd", "vbs", "js", "hta", "zip", "7z", "rar", ""))
 | alter msg = to_string(action_evtlog_message),
         child = lowercase(action_process_image_name),
         childcmd = lowercase(action_process_image_command_line)
@@ -58,14 +64,15 @@ config timeframe = 7d
   by _time, agent_hostname
 | filter compiles_same_hour = 0 and nemesiis_tells = 0
 | filter viewstate_key_valid > 0 or deserialization_errors > 0 or viewstate_mac_failures >= 10
-      or cmd_2to1_execs > 0 or temp_staging_files > 0
+      or cmd_2to1_execs > 0
+      or (temp_staging_files > 0 and w3wp_child_execs > 0)
 | alter severity = if(
     (viewstate_key_valid > 0 or deserialization_errors > 0) and w3wp_child_execs > 0,
         "CRITICAL - IIS2Bleed: forged ViewState executed in w3wp (leaked machineKey)",
     cmd_2to1_execs > 0 and (viewstate_key_valid > 0 or deserialization_errors > 0 or viewstate_mac_failures > 0),
         "CRITICAL - IIS2Bleed: ViewState activity + ysoserial-style 'cmd /c ... 2>&1'",
     cmd_2to1_execs > 0, "HIGH - IIS2Bleed pattern: 'cmd /c ... 2>&1' from w3wp, no compile",
-    temp_staging_files > 0, "HIGH - IIS2Bleed pattern: w3wp staging files in short C:\\Windows\\Temp subfolder",
+    temp_staging_files > 0, "HIGH - IIS2Bleed pattern: w3wp staged tooling in C:\\Windows\\Temp subfolder + executed commands",
     viewstate_key_valid > 0, "HIGH - IIS2Bleed: MAC-valid ViewState failed to deserialize (attacker holds machineKey)",
     deserialization_errors > 0, "HIGH - IIS2Bleed: deserialization exception in ASP.NET (gadget payload)",
     "MEDIUM - IIS2Bleed: ViewState MAC failure burst (key guessing / probing)")
