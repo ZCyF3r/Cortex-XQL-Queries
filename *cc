@@ -1,0 +1,26 @@
+config timeframe = 7d
+| dataset = panw_ngfw_url_raw
+| filter uri ~= "~[0-9]"
+| alter
+    luri = lowercase(uri),
+    is_webcfg_sn  = if(lowercase(uri) ~= "/web~[0-9]\.con$", 1, 0),
+    is_http2 = if(coalesce(to_string(http2_connection), "0") not in ("0", ""), 1, 0)
+| comp
+    count() as shortname_requests,
+    sum(is_webcfg_sn) as webconfig_shortname_hits,
+    sum(is_http2) as http2_requests,
+    values(uri) as uris,
+    values(dest_ip) as iis_servers,
+    values(action) as actions,
+    min(_time) as first_seen,
+    max(_time) as last_seen
+  by source_ip, url_domain
+| alter severity = if(
+    webconfig_shortname_hits > 0 and http2_requests > 0, "HIGH - WEB~1.CON requested over HTTP/2 (IIS2Bleed prep)",
+    webconfig_shortname_hits > 0, "MEDIUM - WEB~1.CON requested",
+    http2_requests > 0, "LOW - 8.3 short names requested over HTTP/2",
+    "LOW - 8.3 short-name enumeration")
+| filter severity != "LOW - 8.3 short-name enumeration"
+//| filter source_ip = ""
+| fields severity, source_ip, url_domain, iis_servers, shortname_requests, webconfig_shortname_hits, http2_requests, uris, actions, first_seen, last_seen
+| sort asc severity
