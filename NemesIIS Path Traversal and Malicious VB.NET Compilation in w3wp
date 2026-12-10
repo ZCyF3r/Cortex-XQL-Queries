@@ -52,6 +52,5 @@ config timeframe = 2d
     "LOW - VB.NET compile on host with VB baseline")
 | filter severity != "LOW - VB.NET compile on host with VB baseline"
 //| filter agent_hostname = ""
-| fields severity, agent_hostname, app_pools, winsxs_traversals, vb_compiles_since_dec8, vb_compiles_baseline,
-         appweb_loads_since_dec8, traversal_evidence, vbc_cmdlines, loaded_assemblies, first_seen, last_seen
+| fields severity, agent_hostname, app_pools, winsxs_traversals, vb_compiles_since_dec8, vb_compiles_baseline, appweb_loads_since_dec8, traversal_evidence, vbc_cmdlines, loaded_assemblies, first_seen, last_seen
 | sort asc severity
