@@ -1,0 +1,29 @@
+// Workday Security Group, Policy, ISU\API Client, Proxy and Tenant Changes
+// Admin-level persistence and evasion inside Workday: security group membership/permissions, domain security policy edits and activations, new Integration System Users, API clients and refresh tokens (durable API access), Start Proxy (acting as another worker), authentication/password policy edits, and tenant setup edits.
+// MITRE: T1098 — Account Manipulation / T1136.003 — Create Cloud Account / T1562.008 — Disable or Modify Cloud Logs
+
+config timeframe = 7d
+| dataset = workday_activity_raw
+| filter uppercase(activityAction) = "WRITE"
+| alter task = lowercase(taskDisplayName)
+| alter change_type = if(
+    task ~= "tenant setup", "TENANT_SETUP",
+    task ~= "(api client|refresh token)", "API_CLIENT",
+    task ~= "integration system user", "INTEGRATION_SYSTEM_USER",
+    task ~= "proxy", "PROXY",
+    task ~= "(authentication polic|password rule|password polic)", "AUTH_POLICY",
+    task ~= "(domain security polic|security policy change|business process security polic)", "SECURITY_POLICY",
+    task ~= "security group", "SECURITY_GROUP",
+    null)
+| filter change_type != null
+| alter target_name = json_extract_scalar(to_string(target), "$.descriptor")
+//| filter systemAccount not in ("<workday-security-admin>")
+| alter severity = if(
+    change_type = "TENANT_SETUP", "HIGH - tenant setup edited (check user activity logging still enabled)",
+    change_type in ("API_CLIENT", "INTEGRATION_SYSTEM_USER"), "HIGH - new durable API / integration access",
+    change_type = "PROXY", "HIGH - proxy session started (acting as another worker)",
+    change_type in ("AUTH_POLICY", "SECURITY_POLICY"), "MEDIUM - authentication / security policy change",
+    "MEDIUM - security group change")
+//| filter systemAccount = ""
+| fields _time, severity, change_type, systemAccount, taskDisplayName, target_name, ipAddress, userAgent, deviceType, sessionId
+| sort asc severity
