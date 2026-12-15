@@ -1,0 +1,34 @@
+// Workday Session Kept Alive by Scripted Personal-Info Saves
+// After the diversion, the campaign holds sessions open for hours by saving "Change My Personal Information" about every 3 minutes (median 181 s), often stopping just under 24 h,  sometimes as parallel streams from different IPs.
+// MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1550.004 — Web Session Cookie
+
+
+config timeframe = 3d
+| dataset = workday_activity_raw
+| filter uppercase(activityAction) = "WRITE"
+     and taskDisplayName ~= "(?i)^change my personal information$"
+| windowcomp lag(_time) by systemAccount, sessionId sort asc _time as prev_time
+| alter gap_secs = timestamp_diff(_time, prev_time, "SECOND")
+| comp
+    count() as saves,
+    min(_time) as first_save,
+    max(_time) as last_save,
+    median(gap_secs) as median_gap_secs,
+    stddev_population(gap_secs) as gap_stddev,
+    values(ipAddress) as ips,
+    values(deviceType) as device_types,
+    values(userAgent) as user_agents
+  by systemAccount, sessionId
+| alter duration_min = timestamp_diff(last_save, first_save, "MINUTE")
+// TUNE: thresholds from the published campaign
+| filter saves >= 30 and duration_min >= 120
+| alter is_metronomic = if(median_gap_secs > 0 and gap_stddev < median_gap_secs * 0.25, "YES", "NO")
+| alter severity = if(
+    is_metronomic = "YES" and median_gap_secs >= 120 and median_gap_secs <= 300, "HIGH - ~3 min metronomic profile saves (campaign keep-alive)",
+    is_metronomic = "YES", "MEDIUM - metronomic profile saves",
+    "LOW - long run of profile saves")
+| filter severity != "LOW - long run of profile saves"
+//| filter systemAccount = ""
+| fields severity, systemAccount, sessionId, saves, duration_min, median_gap_secs, gap_stddev, is_metronomic,
+         ips, device_types, user_agents, first_save, last_save
+| sort desc saves
