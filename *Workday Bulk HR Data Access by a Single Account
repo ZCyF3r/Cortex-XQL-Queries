@@ -4,7 +4,7 @@
 // MITRE: T1213 — Data from Information Repositories / T1530 — Data from Cloud Storage
 
 
-config timeframe = 1d
+config timeframe = 3d
 | dataset = workday_activity_raw
 | alter
     action = uppercase(activityAction),
