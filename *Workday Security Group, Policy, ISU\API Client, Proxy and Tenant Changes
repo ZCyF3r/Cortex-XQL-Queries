@@ -3,7 +3,7 @@
 // MITRE: T1098 — Account Manipulation / T1136.003 — Create Cloud Account / T1562.008 — Disable or Modify Cloud Logs
 
 
-config timeframe = 7d
+config timeframe = 3d
 | dataset = workday_activity_raw
 | filter uppercase(activityAction) = "WRITE"
 | alter task = lowercase(taskDisplayName)
@@ -17,9 +17,7 @@ config timeframe = 7d
     task ~= "security group", "SECURITY_GROUP",
     null)
 | filter change_type != null
-// `target` is also an XQL stage name — backticks make it read as the column
 | alter target_name = json_extract_scalar(`target`, "$.descriptor")
-// TUNE: Workday security admins (exact usernames)
 | filter systemAccount not in ("<workday-security-admin>")
 | alter severity = if(
     change_type = "TENANT_SETUP", "HIGH - tenant setup edited (check user activity logging still enabled)",
