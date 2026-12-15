@@ -20,15 +20,13 @@ config timeframe = 3d
     values(userAgent) as user_agents
   by systemAccount, sessionId
 | alter duration_min = timestamp_diff(last_save, first_save, "MINUTE")
-// TUNE: thresholds from the published campaign
 | filter saves >= 30 and duration_min >= 120
-| alter is_metronomic = if(median_gap_secs > 0 and gap_stddev < median_gap_secs * 0.25, "YES", "NO")
+| alter is_metronomic = if(median_gap_secs > 0 and gap_stddev < multiply(median_gap_secs, 0.25), "YES", "NO")
 | alter severity = if(
     is_metronomic = "YES" and median_gap_secs >= 120 and median_gap_secs <= 300, "HIGH - ~3 min metronomic profile saves (campaign keep-alive)",
     is_metronomic = "YES", "MEDIUM - metronomic profile saves",
     "LOW - long run of profile saves")
 | filter severity != "LOW - long run of profile saves"
 //| filter systemAccount = ""
-| fields severity, systemAccount, sessionId, saves, duration_min, median_gap_secs, gap_stddev, is_metronomic,
-         ips, device_types, user_agents, first_save, last_save
+| fields severity, systemAccount, sessionId, saves, duration_min, median_gap_secs, gap_stddev, is_metronomic, ips, device_types, user_agents, first_save, last_save
 | sort desc saves
