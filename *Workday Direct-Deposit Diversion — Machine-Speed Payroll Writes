@@ -3,7 +3,7 @@
 // MITRE: T1098 — Account Manipulation / T1657 — Financial Theft / T1078.004 — Valid Accounts: Cloud Accounts
 
 
-config timeframe = 7d
+config timeframe = 3d
 | dataset = workday_activity_raw
 | alter
     task = taskDisplayName,
