@@ -3,7 +3,7 @@
 // MITRE: T1078 — Valid Accounts
 
 
-config timeframe = 3d
+config timeframe = 7d
 | dataset = workday_activity_raw
 | alter acct_key = lowercase(systemAccount),
         is_write = if(uppercase(activityAction) = "WRITE", 1, 0),
