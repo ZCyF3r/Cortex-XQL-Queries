@@ -1,0 +1,44 @@
+// Workday Bulk HR Data Access by a Single Account
+// Data theft / extortion staging: one account viewing many distinct worker records or running DOWNLOAD actions (report exports) in an hour. 
+// Enriched with the account's department and title from the HR roster so legitimate HR/payroll staff can be allowlisted by department rather than by name.
+// MITRE: T1213 — Data from Information Repositories / T1530 — Data from Cloud Storage
+
+
+config timeframe = 1d
+| dataset = workday_activity_raw
+| alter
+    action = uppercase(activityAction),
+    target_name = json_extract_scalar(to_string(target), "$.descriptor"),
+    target_id = json_extract_scalar(to_string(target), "$.id")
+| filter action in ("READ", "DOWNLOAD")
+| alter
+    is_download = if(action = "DOWNLOAD", 1, 0),
+    dl_task = if(action = "DOWNLOAD", taskDisplayName, null),
+    acct_key = lowercase(systemAccount)
+| bin _time span = 1h
+| comp
+    count() as events,
+    count_distinct(target_id) as distinct_targets,
+    sum(is_download) as downloads,
+    count_distinct(ipAddress) as distinct_ips,
+    values(dl_task) as download_tasks,
+    values(ipAddress) as ips,
+    values(userAgent) as user_agents
+  by _time, acct_key, systemAccount
+| join type = left (
+    dataset = workday_workday_raw
+    | sort desc _time
+    | dedup business_email_address
+    | alter acct_key = lowercase(business_email_address)
+    | fields acct_key, department, position_title, worker_type
+  ) as hr hr.acct_key = acct_key
+| filter distinct_targets >= 200 or downloads >= 10 or (downloads > 0 and distinct_ips >= 2)
+//| filter coalesce(department, "") not in ("<HR Operations>", "<Payroll>", "<People Analytics>")
+| alter severity = if(
+    downloads > 0 and distinct_ips >= 2, "HIGH - exports from multiple IPs in one hour",
+    downloads >= 10 and distinct_targets >= 200, "HIGH - bulk record access + exports",
+    downloads >= 10, "MEDIUM - bulk exports",
+    "MEDIUM - bulk worker record access")
+//| filter systemAccount = ""
+| fields _time, severity, systemAccount, department, position_title, worker_type, events, distinct_targets, downloads, download_tasks, distinct_ips, ips, user_agents
+| sort desc distinct_targets
