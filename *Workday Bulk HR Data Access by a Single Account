@@ -1,4 +1,4 @@
-Workday Bulk HR Data Access by a Single Account
+// Workday Bulk HR Data Access by a Single Account
 // one account viewing many distinct worker records or running DOWNLOAD actions (report exports) in an hour. Enriched with the account's department and title from the HR roster so legitimate HR/payroll staff can be allowlisted by department rather than by name.
 // MITRE: T1213 — Data from Information Repositories / T1530 — Data from Cloud Storage
 
