@@ -13,13 +13,19 @@ config timeframe = 7d
     is_bank_add = if(action = "WRITE" and task ~= "(?i)^(add my account|add bank account|edit bank account|change my account)$", 1, 0),
     is_election_chg = if(action = "WRITE" and task ~= "(?i)(change my election|payment elections)", 1, 0),
     is_pe_view = if(action = "READ" and task ~= "(?i)payment election", 1, 0),
-    is_payslip = if(task ~= "(?i)(payslip|pay slip|my pay)", 1, 0)
+    is_payslip = if(task ~= "(?i)(payslip|pay slip|my pay)", 1, 0),
+    is_device_trust = if(action = "WRITE" and task ~= "(?i)(add (ios|android) device|trusted device|one.time passcode|otp)", 1, 0)
 | alter
     is_payroll_write = if(is_bank_add = 1 or is_election_chg = 1, 1, 0),
+    device_time = if(is_device_trust = 1, _time, null),
+    payslip_time = if(is_payslip = 1, _time, null),
     bank_time = if(is_bank_add = 1, _time, null),
     election_time = if(is_election_chg = 1, _time, null),
     write_time = if(is_bank_add = 1 or is_election_chg = 1, _time, null),
     write_task = if(is_bank_add = 1 or is_election_chg = 1, task, null),
+    // Published campaign indicators (time-boxed — rotate quickly)
+    ioc_ip = if(ipAddress in ("104.145.228.8", "104.145.236.30"), 1, 0),
+    ioc_ua = if(ua contains "headlesschrome" or (ua contains "chrome/93.0.4577.63" and ua contains "linux"), 1, 0)
 | comp
     min(_time) as session_start,
     max(_time) as session_end,
@@ -33,21 +39,34 @@ config timeframe = 7d
     min(election_time) as first_election_write,
     min(write_time) as first_payroll_write,
     values(write_task) as payroll_tasks,
+    sum(is_device_trust) as device_trust_writes,
+    min(device_time) as first_device_trust,
+    max(payslip_time) as last_payslip,
+    max(ioc_ip) as ioc_ip_hit,
+    max(ioc_ua) as ioc_ua_hit,
     values(userAgent) as user_agents,
     values(deviceType) as device_types
   by systemAccount, sessionId, ipAddress
 | filter payroll_writes > 0
 | alter
-    secs_to_first_write  = timestamp_diff(first_payroll_write, session_start, "SECOND"),
-    add_to_election_secs = timestamp_diff(first_election_write, first_bank_write, "SECOND")
+    secs_to_first_write = timestamp_diff(first_payroll_write, session_start, "SECOND"),
+    add_to_election_secs = timestamp_diff(first_election_write, first_bank_write, "SECOND"),
+    secs_to_device_trust = timestamp_diff(first_device_trust, session_start, "SECOND"),
+    payslip_burst = if(payslip_views >= 10 and last_payslip >= first_payroll_write, "YES", "NO")
 | alter severity = if(
+    ioc_ip_hit = 1 or ioc_ua_hit = 1,
+        "CRITICAL - payroll write from published campaign IP/UA",
     bank_account_writes > 0 and election_writes > 0 and add_to_election_secs >= 0 and add_to_election_secs <= 10,
         "CRITICAL - new bank account + election change within 10s (automated diversion)",
+    device_trust_writes > 0 and secs_to_device_trust <= 60,
+        "CRITICAL - device-trust/MFA registration within 60s of session start + payroll write",
+    secs_to_first_write <= 120 and payslip_burst = "YES",
+        "HIGH - payroll write within 2 min of session start + payslip burst",
     secs_to_first_write <= 120,
         "HIGH - payroll write within 2 min of session start",
     bank_account_writes > 0 and election_writes > 0,
         "HIGH - bank account + payment election changed in one session",
     "MEDIUM - payroll/direct-deposit change")
 //| filter systemAccount = ""
-| fields severity, systemAccount, sessionId, ipAddress, session_start, secs_to_first_write, add_to_election_secs, payroll_tasks, bank_account_writes, election_writes, payment_election_views, payslip_views, session_events, user_agents, device_types, session_end
+| fields severity, systemAccount, sessionId, ipAddress, session_start, secs_to_first_write, add_to_election_secs, secs_to_device_trust, payroll_tasks, bank_account_writes, election_writes, device_trust_writes, payment_election_views, payslip_views, payslip_burst, session_events, user_agents, device_types, session_end
 | sort asc severity
