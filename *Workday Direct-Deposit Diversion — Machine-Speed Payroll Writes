@@ -1,0 +1,53 @@
+// Workday Direct-Deposit Diversion — Machine-Speed Payroll Writes
+// sign-in → Payment Elections viewed ~4× → "Add My Account" (new bank) → "Change My Election" a median 2 s later → payslip burst.
+// MITRE: T1098 — Account Manipulation / T1657 — Financial Theft / T1078.004 — Valid Accounts: Cloud Accounts
+
+
+config timeframe = 7d
+| dataset = workday_activity_raw
+| alter
+    task = taskDisplayName,
+    action = uppercase(activityAction),
+    ua = lowercase(userAgent)
+| alter
+    is_bank_add = if(action = "WRITE" and task ~= "(?i)^(add my account|add bank account|edit bank account|change my account)$", 1, 0),
+    is_election_chg = if(action = "WRITE" and task ~= "(?i)(change my election|payment elections)", 1, 0),
+    is_pe_view = if(action = "READ" and task ~= "(?i)payment election", 1, 0),
+    is_payslip = if(task ~= "(?i)(payslip|pay slip|my pay)", 1, 0)
+| alter
+    is_payroll_write = if(is_bank_add = 1 or is_election_chg = 1, 1, 0),
+    bank_time = if(is_bank_add = 1, _time, null),
+    election_time = if(is_election_chg = 1, _time, null),
+    write_time = if(is_bank_add = 1 or is_election_chg = 1, _time, null),
+    write_task = if(is_bank_add = 1 or is_election_chg = 1, task, null),
+| comp
+    min(_time) as session_start,
+    max(_time) as session_end,
+    count() as session_events,
+    sum(is_payroll_write) as payroll_writes,
+    sum(is_bank_add) as bank_account_writes,
+    sum(is_election_chg) as election_writes,
+    sum(is_pe_view) as payment_election_views,
+    sum(is_payslip) as payslip_views,
+    min(bank_time) as first_bank_write,
+    min(election_time) as first_election_write,
+    min(write_time) as first_payroll_write,
+    values(write_task) as payroll_tasks,
+    values(userAgent) as user_agents,
+    values(deviceType) as device_types
+  by systemAccount, sessionId, ipAddress
+| filter payroll_writes > 0
+| alter
+    secs_to_first_write  = timestamp_diff(first_payroll_write, session_start, "SECOND"),
+    add_to_election_secs = timestamp_diff(first_election_write, first_bank_write, "SECOND")
+| alter severity = if(
+    bank_account_writes > 0 and election_writes > 0 and add_to_election_secs >= 0 and add_to_election_secs <= 10,
+        "CRITICAL - new bank account + election change within 10s (automated diversion)",
+    secs_to_first_write <= 120,
+        "HIGH - payroll write within 2 min of session start",
+    bank_account_writes > 0 and election_writes > 0,
+        "HIGH - bank account + payment election changed in one session",
+    "MEDIUM - payroll/direct-deposit change")
+//| filter systemAccount = ""
+| fields severity, systemAccount, sessionId, ipAddress, session_start, secs_to_first_write, add_to_election_secs, payroll_tasks, bank_account_writes, election_writes, payment_election_views, payslip_views, session_events, user_agents, device_types, session_end
+| sort asc severity
