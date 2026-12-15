@@ -1,0 +1,29 @@
+// Workday Account Active from Multiple IPs at Once
+// Account takeover while the real user is still working: two or more sessions for one account, from different IPs, with overlapping time ranges within an hour.
+// MITRE: T1078.004 — Valid Accounts: Cloud Accounts
+
+
+config timeframe = 3d
+| dataset = workday_activity_raw
+| alter is_sensitive = if(uppercase(activityAction) = "WRITE" and
+        taskDisplayName ~= "(?i)(payment election|my election|bank account|my account|personal information|contact information|email|phone|password|authentication|security)", 1, 0)
+| bin _time span = 1h
+| comp
+    count_distinct(ipAddress) as distinct_ips,
+    count_distinct(sessionId) as distinct_sessions,
+    count_distinct(deviceType) as distinct_device_types,
+    sum(is_sensitive) as sensitive_writes,
+    values(ipAddress) as ips,
+    values(deviceType) as device_types,
+    values(userAgent) as user_agents
+  by _time, systemAccount
+| filter distinct_ips >= 2 and distinct_sessions >= 2
+| alter severity = if(
+    sensitive_writes > 0 and distinct_device_types = 1, "HIGH - parallel sessions, same device type, sensitive writes",
+    sensitive_writes > 0, "MEDIUM - parallel sessions with sensitive writes",
+    distinct_device_types = 1, "MEDIUM - parallel sessions from different IPs, same device type",
+    "LOW - parallel sessions (likely phone + desktop)")
+| filter severity != "LOW - parallel sessions (likely phone + desktop)"
+//| filter systemAccount = ""
+| fields _time, severity, systemAccount, distinct_ips, ips, distinct_sessions, device_types, sensitive_writes, user_agents
+| sort asc severity
