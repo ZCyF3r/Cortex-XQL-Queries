@@ -1,0 +1,37 @@
+// Workday Activity After the Worker's Employment End Date
+// Uses the HR roster: any activity by an account whose employment_end_date is before the event, a leaver whose access wasn't removed, or an attacker using a dormant account (help-desk resets on ex-employees are a known path).
+// MITRE: T1078 — Valid Accounts
+
+
+config timeframe = 7d
+| dataset = workday_activity_raw
+| alter acct_key = lowercase(systemAccount),
+        is_write = if(uppercase(activityAction) = "WRITE", 1, 0),
+        is_payroll = if(uppercase(activityAction) = "WRITE" and taskDisplayName ~= "(?i)(payment election|my election|bank account|my account)", 1, 0)
+| comp
+    count() as events,
+    sum(is_write) as writes,
+    sum(is_payroll) as payroll_writes,
+    values(taskDisplayName) as tasks,
+    values(ipAddress) as ips,
+    min(_time) as first_seen,
+    max(_time) as last_seen
+  by acct_key, systemAccount
+| join type = inner (
+    dataset = workday_workday_raw
+    | sort desc _time
+    | dedup business_email_address
+    | alter acct_key = lowercase(business_email_address)
+    | alter end_date = parse_timestamp("%Y-%m-%d", arrayindex(regextract(to_string(employment_end_date), "(\d{4}-\d{2}-\d{2})"), 0))
+    | filter end_date != null
+    | fields acct_key, full_name, department, position_title, worker_type, manager, end_date
+  ) as hr hr.acct_key = acct_key
+| filter last_seen > end_date
+| alter days_after_end = timestamp_diff(last_seen, end_date, "DAY")
+| alter severity = if(
+    payroll_writes > 0, "CRITICAL - payroll change by terminated worker account",
+    writes > 0, "HIGH - writes by terminated worker account",
+    "MEDIUM - activity by terminated worker account")
+//| filter systemAccount = ""
+| fields severity, systemAccount, full_name, department, position_title, worker_type, manager, end_date, days_after_end, events, writes, payroll_writes, tasks, ips, first_seen, last_seen
+| sort asc severity
