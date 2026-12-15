@@ -2,7 +2,7 @@
 // Admin-level persistence and evasion inside Workday: security group membership/permissions, domain security policy edits and activations, new Integration System Users, API clients and refresh tokens (durable API access), Start Proxy (acting as another worker), authentication/password policy edits, and tenant setup edits.
 // MITRE: T1098 — Account Manipulation / T1136.003 — Create Cloud Account / T1562.008 — Disable or Modify Cloud Logs
 
-config timeframe = 7d
+config timeframe = 3d
 | dataset = workday_activity_raw
 | filter uppercase(activityAction) = "WRITE"
 | alter task = lowercase(taskDisplayName)
