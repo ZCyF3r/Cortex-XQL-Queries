@@ -1,37 +1,47 @@
-// Workday Activity After the Worker's Employment End Date
-// Uses the HR roster: any activity by an account whose employment_end_date is before the event, a leaver whose access wasn't removed, or an attacker using a dormant account (help-desk resets on ex-employees are a known path).
-// MITRE: T1078 — Valid Accounts
+// Workday Native Password / No-MFA Sign-On → Payroll Write
+// Joins each Workday sign-on (workday_workday_raw) to the activity in the same session (Session_ID = sessionId) and keeps sessions that changed payroll. 
+// Reco: some campaign sessions used Workday's own username/password login instead of SSO, and the first write lands a median ~33 s after sign-in — now measured from the REAL sign-on time, not the first activity event. 
+// MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1657 — Financial Theft / T1556 — Modify Authentication Process
 
 
-config timeframe = 7d
+config timeframe = 3d
 | dataset = workday_activity_raw
-| alter acct_key = lowercase(systemAccount),
-        is_write = if(uppercase(activityAction) = "WRITE", 1, 0),
-        is_payroll = if(uppercase(activityAction) = "WRITE" and taskDisplayName ~= "(?i)(payment election|my election|bank account|my account)", 1, 0)
+| filter uppercase(activityAction) = "WRITE"
+     and taskDisplayName ~= "(?i)(payment election|my election|add my account|change my account|bank account)"
 | comp
-    count() as events,
-    sum(is_write) as writes,
-    sum(is_payroll) as payroll_writes,
-    values(taskDisplayName) as tasks,
-    values(ipAddress) as ips,
-    min(_time) as first_seen,
-    max(_time) as last_seen
-  by acct_key, systemAccount
+    count() as payroll_writes,
+    min(_time) as first_payroll_write,
+    values(taskDisplayName) as payroll_tasks,
+    values(ipAddress) as activity_ips,
+    values(systemAccount) as activity_accounts
+  by sessionId
 | join type = inner (
     dataset = workday_workday_raw
-    | sort desc _time
-    | dedup business_email_address
-    | alter acct_key = lowercase(business_email_address)
-    | alter end_date = parse_timestamp("%Y-%m-%d", arrayindex(regextract(to_string(employment_end_date), "(\d{4}-\d{2}-\d{2})"), 0))
-    | filter end_date != null
-    | fields acct_key, full_name, department, position_title, worker_type, manager, end_date
-  ) as hr hr.acct_key = acct_key
-| filter last_seen > end_date
-| alter days_after_end = timestamp_diff(last_seen, end_date, "DAY")
+    | alter
+        su_failed = lowercase(to_string(Failed_Sign_On)),
+        su_auth = lowercase(to_string(Authentication_Type)),
+        su_mfa = lowercase(to_string(Multi_Factor)),
+        su_pwd_chg = lowercase(to_string(Password_Changed))
+    | filter su_failed = null or su_failed not in ("1", "true", "yes", "y")
+    | alter sessionId = to_string(Session_ID)
+    | fields sessionId, _time, Workday_Account_Sign_On, Signon_IP_Address, Authentication_Type, Multi_Factor,
+             Password_Changed, Device_Type, User_Agent, Request_Originator, su_auth, su_mfa, su_pwd_chg
+    | alter signon_time = _time
+  ) as so so.sessionId = sessionId
+| alter
+    secs_signon_to_write = timestamp_diff(first_payroll_write, signon_time, "SECOND"),
+    is_native_login = if(su_auth ~= "(user ?name|password)" and su_auth !~= "(saml|sso|openid|oidc|delegated|x509|trusted)", "YES", "NO"),
+    no_mfa = if(su_mfa = null or su_mfa in ("", "0", "false", "no", "n", "none"), "YES", "NO"),
+    pwd_changed = if(su_pwd_chg in ("1", "true", "yes", "y"), "YES", "NO"),
+    ip_mismatch = if(arraystring(activity_ips, ",") not contains to_string(Signon_IP_Address), "YES", "NO")
 | alter severity = if(
-    payroll_writes > 0, "CRITICAL - payroll change by terminated worker account",
-    writes > 0, "HIGH - writes by terminated worker account",
-    "MEDIUM - activity by terminated worker account")
-//| filter systemAccount = ""
-| fields severity, systemAccount, full_name, department, position_title, worker_type, manager, end_date, days_after_end, events, writes, payroll_writes, tasks, ips, first_seen, last_seen
+    is_native_login = "YES" and no_mfa = "YES", "CRITICAL - password-only Workday sign-on (no SSO, no MFA) then payroll change",
+    is_native_login = "YES", "HIGH - native Workday password sign-on (SSO bypassed) then payroll change",
+    pwd_changed = "YES", "HIGH - password changed at sign-on (fresh reset) then payroll change",
+    secs_signon_to_write >= 0 and secs_signon_to_write <= 60, "HIGH - payroll change within 60s of sign-on (automation)",
+    no_mfa = "YES", "MEDIUM - payroll change in a session without MFA",
+    "LOW - payroll change after SSO + MFA sign-on")
+| filter severity != "LOW - payroll change after SSO + MFA sign-on"   // comment out to see every payroll session
+//| filter Workday_Account_Sign_On = ""
+| fields severity, Workday_Account_Sign_On, activity_accounts, signon_time, secs_signon_to_write, Authentication_Type, Multi_Factor, Password_Changed, is_native_login, no_mfa, pwd_changed, Signon_IP_Address, activity_ips, ip_mismatch, Device_Type, User_Agent, Request_Originator, payroll_tasks, payroll_writes, sessionId
 | sort asc severity
