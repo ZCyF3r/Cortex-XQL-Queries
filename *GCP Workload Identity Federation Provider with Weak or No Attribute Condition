@@ -1,4 +1,4 @@
-// Workload Identity Federation Provider with Weak or No Attribute Condition
+// GCP Workload Identity Federation Provider with Weak or No Attribute Condition
 // In GCP the attributeCondition is the subject check. A provider for GitHub with no condition (or one that only checks the issuer) lets every GitHub repo in the world exchange tokens into the pool.
 // MITRE: T1484.002 — Trust Modification / T1098 — Account Manipulation
 
