@@ -1,4 +1,4 @@
-// New OIDC Subject Assuming an AWS Role (GitHub\GitLab\EKS)
+// AWS New OIDC Subject Assuming an AWS Role (GitHub\GitLab\EKS)
 // Every AssumeRoleWithWebIdentity records the token's subject (responseElements.subjectFromWebIdentityToken, e.g. repo:acme/api:ref:refs/heads/main) and provider.
 // MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1199 — Trusted Relationship
 
