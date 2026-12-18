@@ -1,0 +1,27 @@
+dataset = oracle_oci_raw
+| alter d = to_string(data)
+| alter
+    event_name = coalesce(json_extract_scalar(d, "$.eventName"),            json_extract_scalar(d, "$.data.eventName")),
+    event_type = coalesce(json_extract_scalar(d, "$.eventType"),            json_extract_scalar(d, "$.type")),
+    principal = coalesce(json_extract_scalar(d, "$.identity.principalName"), json_extract_scalar(d, "$.data.identity.principalName")),
+    principal_id = coalesce(json_extract_scalar(d, "$.identity.principalId"),   json_extract_scalar(d, "$.data.identity.principalId")),
+    caller_name = coalesce(json_extract_scalar(d, "$.identity.callerName"),    json_extract_scalar(d, "$.data.identity.callerName")),
+    caller_id = coalesce(json_extract_scalar(d, "$.identity.callerId"),      json_extract_scalar(d, "$.data.identity.callerId")),
+    auth_type = coalesce(json_extract_scalar(d, "$.identity.authType"),      json_extract_scalar(d, "$.data.identity.authType")),
+    credential_id = coalesce(json_extract_scalar(d, "$.identity.credentials"),   json_extract_scalar(d, "$.data.identity.credentials")),
+    console_session= coalesce(json_extract_scalar(d, "$.identity.consoleSessionId"), json_extract_scalar(d, "$.data.identity.consoleSessionId")),
+    tenant_id = coalesce(json_extract_scalar(d, "$.identity.tenantId"),      json_extract_scalar(d, "$.data.identity.tenantId")),
+    src_ip = coalesce(json_extract_scalar(d, "$.identity.ipAddress"),     json_extract_scalar(d, "$.data.identity.ipAddress")),
+    user_agent = coalesce(json_extract_scalar(d, "$.identity.userAgent"),     json_extract_scalar(d, "$.data.identity.userAgent")),
+    compartment = coalesce(json_extract_scalar(d, "$.compartmentName"),        json_extract_scalar(d, "$.data.compartmentName")),
+    compartment_id = coalesce(json_extract_scalar(d, "$.compartmentId"),          json_extract_scalar(d, "$.data.compartmentId")),
+    resource_name = coalesce(json_extract_scalar(d, "$.resourceName"),           json_extract_scalar(d, "$.data.resourceName")),
+    resource_id = coalesce(json_extract_scalar(d, "$.resourceId"),             json_extract_scalar(d, "$.data.resourceId")),
+    req_action = coalesce(json_extract_scalar(d, "$.request.action"),         json_extract_scalar(d, "$.data.request.action")),
+    req_path = coalesce(json_extract_scalar(d, "$.request.path"),           json_extract_scalar(d, "$.data.request.path")),
+    status = coalesce(json_extract_scalar(d, "$.response.status"),        json_extract_scalar(d, "$.data.response.status")),
+    resp_message = coalesce(json_extract_scalar(d, "$.response.message"),       json_extract_scalar(d, "$.data.response.message")),
+    req_params = coalesce(json_extract(d, "$.request.parameters"),            json_extract(d, "$.data.request.parameters")),
+    state_current = coalesce(json_extract(d, "$.stateChange.current"),           json_extract(d, "$.data.stateChange.current")),
+    add_details = coalesce(json_extract(d, "$.additionalDetails"),             json_extract(d, "$.data.additionalDetails"))
+| fields _time, event_name, event_type, principal, principal_id, caller_name, auth_type, src_ip, user_agent, compartment, resource_name, req_action, req_path, status, resp_message, credential_id, console_session
