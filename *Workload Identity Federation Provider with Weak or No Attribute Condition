@@ -13,6 +13,9 @@ config timeframe = 7d
     status = json_extract_scalar(protoPayload, "$.status.code"),
     pp = to_string(protoPayload)
 | filter method ~= "(?i)WorkloadIdentityPools\.(Create|Update|Undelete)WorkloadIdentityPool(Provider)?$"
+| filter principal not contains "ansible"
+    and principal not contains "terraform"
+| filter caller_ip != "gce-internal-ip"
 | alter
     issuer = arrayindex(regextract(pp, "(?i)\"issuerUri\"\s*:\s*\"([^\"]+)\""), 0),
     condition = arrayindex(regextract(pp, "(?i)\"attributeCondition\"\s*:\s*\"([^\"]*)\""), 0),
