@@ -1,4 +1,4 @@
-// IAM Role Trusting an OIDC Provider Without a Tight Subject Check
+// AWS IAM Role Trusting an OIDC Provider Without a Tight Subject Check
 // CreateRole / UpdateAssumeRolePolicy whose trust document has a Federated oidc-provider principal and either no :sub condition at all, a bare "*", repo:* / project_path:*, or an org-wide repo:org/* wildcard. CloudTrail URL-encodes policy documents, so the common escapes are decoded first.
 // MITRE: T1098 — Account Manipulation / T1484.002 — Trust Modification
 
