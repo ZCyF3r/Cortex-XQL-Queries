@@ -1,32 +1,37 @@
-// Azure VM Run Command - Data Plane Execution
-// Scripts and commands executed on the VM by the Run Command extension (v1 + managed v2), Windows and Linux
+// Azure VM Run Command - Data Plane Malicious Executions
+// Malicious commands run on the VM by the Run Command extension (v1 + managed v2) and anything
+// descended from it, deduplicated to one row per unique command
 // MITRE T1651 - Cloud Administration Command
 
 
 config timeframe = 7d
 | dataset = xdr_data
-| filter (event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START)
-      or (event_type = ENUM.FILE and event_sub_type in (ENUM.FILE_CREATE_NEW, ENUM.FILE_WRITE))
+| filter event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
 | alter
     actor_path = lowercase(actor_process_image_path),
     actor_cmd = lowercase(actor_process_command_line),
     child_cmd = lowercase(action_process_image_command_line),
-    fpath = lowercase(action_file_path),
     caus_path = lowercase(causality_actor_process_image_path)
+// Windows: C:\Packages\Plugins\Microsoft.CPlat.Core.RunCommandWindows (v1) / RunCommandHandlerWindows (v2)
+// Linux:   /var/lib/waagent/run-command (v1) / run-command-handler (v2)
 | alter rc_source = if(
     actor_path contains "microsoft.cplat.core.runcommand" or caus_path contains "microsoft.cplat.core.runcommand"
         or actor_cmd contains "microsoft.cplat.core.runcommand", "WINDOWS_RUNCOMMAND",
     actor_cmd ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)"
         or child_cmd ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)", "LINUX_RUNCOMMAND",
-    fpath ~= "(\\packages\\plugins\\microsoft\.cplat\.core\.runcommand.*\\downloads\\|/var/lib/waagent/run-command[^/]*/download/)", "SCRIPT_DROPPED",
     null)
+// Keep direct Run Command activity AND anything descended from it (script → cmd → whoami)
 | filter rc_source != null
-| filter event_type = ENUM.FILE
-      or lowercase(action_process_image_name) not in ("conhost.exe", "runcommandextension.exe", "runcommandhandlerwindows.exe")
-| alter
-    is_script_file = if(event_type = ENUM.FILE, 1, 0),
-    executed = if(event_type = ENUM.PROCESS, action_process_image_command_line, null),
-    script_file = if(event_type = ENUM.FILE, action_file_path, null)
+     or causality_actor_process_instance_id in (
+        dataset = xdr_data
+        | filter event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+        | filter lowercase(actor_process_image_path) contains "microsoft.cplat.core.runcommand"
+              or lowercase(actor_process_command_line) ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)"
+              or lowercase(action_process_image_command_line) ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)"
+        | fields causality_actor_process_instance_id)
+| alter rc_source = coalesce(rc_source, "RUNCOMMAND_DESCENDANT")
+// Skip the extension's own plumbing processes
+| filter lowercase(action_process_image_name) not in ("conhost.exe", "runcommandextension.exe", "runcommandhandlerwindows.exe")
 | alter severity = if(
     child_cmd ~= "(-enc|-encodedcommand|frombase64string|iex|downloadstring|invoke-webrequest|net\.webclient|curl |wget |certutil.*-urlcache|bitsadmin)", "HIGH - Run Command downloading or running encoded content",
     child_cmd ~= "(net(1)? user .*/add|net(1)? localgroup .*admin|useradd|usermod .*-g|adduser|passwd|chpasswd|authorized_keys)", "HIGH - Run Command creating users or adding access",
@@ -34,12 +39,8 @@ config timeframe = 7d
     child_cmd ~= "(set-mppreference|disablerealtimemonitoring|sc stop|systemctl stop|ufw disable|iptables -f)", "HIGH - Run Command disabling security controls",
     child_cmd ~= "(whoami|net(1)? group|nltest|ipconfig|systeminfo|hostname|uname -a|id$|cat /etc/passwd)", "MEDIUM - Run Command recon",
     "LOW - Run Command execution")
-//| filter agent_hostname = ""
-| fields _time, severity, agent_hostname, agent_os_type, rc_source, actor_process_image_name, executed, action_process_username, script_file, action_file_sha256, actor_process_command_line, causality_actor_process_image_name, causality_actor_process_instance_id
-| sort desc _time
-
-
-
+// Only flagged executions (comment out to review everything Run Command ran)
+| filter severity != "LOW - Run Command execution"
 // Script the command ran from, if it ran one out of the extension's download folder
 | alter script_ref = arrayindex(regextract(child_cmd, "([^\s\"]*download[s]?[\\/][^\s\"]+\.(?:ps1|sh|cmd|bat))"), 0)
 // One row per unique malicious command
@@ -48,9 +49,12 @@ config timeframe = 7d
     count_distinct(agent_hostname) as host_count,
     values(agent_hostname) as hosts,
     values(severity) as severities,
+    values(rc_source) as rc_sources,
     values(script_ref) as scripts,
     values(action_process_image_sha256) as sha256,
     values(action_process_username) as run_as,
+    values(actor_process_image_name) as parents,
+    values(causality_actor_process_instance_id) as causality_ids,
     min(_time) as first_seen,
     max(_time) as last_seen
   by child_cmd
