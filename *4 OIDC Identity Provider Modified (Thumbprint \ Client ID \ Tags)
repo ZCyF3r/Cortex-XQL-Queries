@@ -18,7 +18,10 @@ config timeframe = 7d
     thumbprints = to_string(json_extract(requestParameters, "$.thumbprintList")),
     actor_arn = json_extract_scalar(userIdentity, "$.arn"),
     actor_role = json_extract_scalar(userIdentity, "$.sessionContext.sessionIssuer.arn")
-| filter coalesce(actor_role, actor_arn) not in ("arn:aws:iam::111111111111:role/<terraform-role>")
+| filter userAgent not contains "terraform"
+    and userAgent not contains "AWS Internal"
+    and userAgent not contains "cloudformation.amazonaws.com"
+//| filter coalesce(actor_role, actor_arn) not in ("arn:aws:iam::111111111111:role/<terraform-role>")
 | alter severity = if(
     eventName = "UpdateOpenIDConnectProviderThumbprint", "HIGH - OIDC provider thumbprint replaced",
     eventName = "AddClientIDToOpenIDConnectProvider", "HIGH - new audience/client ID trusted on OIDC provider",
