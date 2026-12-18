@@ -1,0 +1,39 @@
+// Azure VM Run Command - Data Plane Execution
+// Scripts and commands executed on the VM by the Run Command extension (v1 + managed v2), Windows and Linux
+// MITRE T1651 - Cloud Administration Command
+
+
+config timeframe = 7d
+| dataset = xdr_data
+| filter (event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START)
+      or (event_type = ENUM.FILE and event_sub_type in (ENUM.FILE_CREATE_NEW, ENUM.FILE_WRITE))
+| alter
+    actor_path = lowercase(actor_process_image_path),
+    actor_cmd = lowercase(actor_process_command_line),
+    child_cmd = lowercase(action_process_image_command_line),
+    fpath = lowercase(action_file_path),
+    caus_path = lowercase(causality_actor_process_image_path)
+| alter rc_source = if(
+    actor_path contains "microsoft.cplat.core.runcommand" or caus_path contains "microsoft.cplat.core.runcommand"
+        or actor_cmd contains "microsoft.cplat.core.runcommand", "WINDOWS_RUNCOMMAND",
+    actor_cmd ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)"
+        or child_cmd ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)", "LINUX_RUNCOMMAND",
+    fpath ~= "(\\packages\\plugins\\microsoft\.cplat\.core\.runcommand.*\\downloads\\|/var/lib/waagent/run-command[^/]*/download/)", "SCRIPT_DROPPED",
+    null)
+| filter rc_source != null
+| filter event_type = ENUM.FILE
+      or lowercase(action_process_image_name) not in ("conhost.exe", "runcommandextension.exe", "runcommandhandlerwindows.exe")
+| alter
+    is_script_file = if(event_type = ENUM.FILE, 1, 0),
+    executed = if(event_type = ENUM.PROCESS, action_process_image_command_line, null),
+    script_file = if(event_type = ENUM.FILE, action_file_path, null)
+| alter severity = if(
+    child_cmd ~= "(-enc|-encodedcommand|frombase64string|iex|downloadstring|invoke-webrequest|net\.webclient|curl |wget |certutil.*-urlcache|bitsadmin)", "HIGH - Run Command downloading or running encoded content",
+    child_cmd ~= "(net(1)? user .*/add|net(1)? localgroup .*admin|useradd|usermod .*-g|adduser|passwd|chpasswd|authorized_keys)", "HIGH - Run Command creating users or adding access",
+    child_cmd ~= "(lsass|comsvcs|procdump|mimikatz|reg save hklm\\(sam|system|security)|/etc/shadow)", "HIGH - Run Command touching credentials",
+    child_cmd ~= "(set-mppreference|disablerealtimemonitoring|sc stop|systemctl stop|ufw disable|iptables -f)", "HIGH - Run Command disabling security controls",
+    child_cmd ~= "(whoami|net(1)? group|nltest|ipconfig|systeminfo|hostname|uname -a|id$|cat /etc/passwd)", "MEDIUM - Run Command recon",
+    "LOW - Run Command execution")
+//| filter agent_hostname = ""
+| fields _time, severity, agent_hostname, agent_os_type, rc_source, actor_process_image_name, executed, action_process_username, script_file, action_file_sha256, actor_process_command_line, causality_actor_process_image_name, causality_actor_process_instance_id
+| sort desc _time
