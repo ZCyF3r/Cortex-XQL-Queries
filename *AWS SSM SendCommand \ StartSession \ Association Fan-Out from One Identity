@@ -1,0 +1,79 @@
+// AWS SSM SendCommand \ StartSession \ Association Fan-Out from One Identity
+// Attackers with ssm:SendCommand turn Systems Manager into a fleet-wide remote shell (credential theft from instance roles, miners, ransomware staging).
+// MITRE: T1651 — Cloud Administration Command / T1021.007 — Cloud Services / T1053 — Scheduled Task (associations)
+
+
+config timeframe = 1d
+| dataset = amazon_aws_raw
+| filter eventSource = "ssm.amazonaws.com"
+     and eventName in ("SendCommand", "StartSession", "CreateAssociation", "UpdateAssociation",
+                       "CreateAssociationBatch", "CreateDocument", "UpdateDocument")
+| alter
+    actor_type = json_extract_scalar(userIdentity, "$.type"),
+    actor_arn = json_extract_scalar(userIdentity, "$.arn"),
+    role_arn = json_extract_scalar(userIdentity, "$.sessionContext.sessionIssuer.arn"),
+    key_id = json_extract_scalar(userIdentity, "$.accessKeyId"),
+    doc_name = coalesce(json_extract_scalar(requestParameters, "$.documentName"),
+        json_extract_scalar(requestParameters, "$.name")),
+    req_str = lowercase(to_string(requestParameters)),
+    resp_str = lowercase(to_string(responseElements))
+| filter actor_type != "AWSService"
+| alter
+    direct_ids = json_extract_scalar_array(requestParameters, "$.instanceIds"),
+    session_tgt = json_extract_scalar(requestParameters, "$.target"),
+    target_count = to_integer(json_extract_scalar(responseElements, "$.command.targetCount"))
+| alter
+    n_targets = if(eventName = "SendCommand", coalesce(target_count, array_length(direct_ids), 0),
+                     if(eventName = "StartSession", 1, 0)),
+    instance_list = if(eventName = "StartSession", session_tgt, arraystring(direct_ids, ",")),
+    is_wildcard = if(req_str ~= "\"values\"\s*:\s*\[\s*\"\*\"", 1, 0),
+    is_tag_target = if(req_str ~= "\"key\"\s*:\s*\"tag", 1, 0),
+    is_shell_doc = if(lowercase(coalesce(doc_name, "")) ~= "^aws-(runshellscript|runpowershellscript|runremotescript|startinteractivecommand|startsshsession|startportforwardingsession(toremotehost)?)$", 1, 0),
+    no_output = if(eventName = "SendCommand" and req_str !~= "(outputs3bucketname|cloudwatchoutputconfig\".*cloudwatchoutputenabled\"\s*:\s*true)", 1, 0),
+    is_assoc = if(eventName ~= "Association", 1, 0),
+    is_doc_create = if(eventName in ("CreateDocument", "UpdateDocument") and errorCode = null, 1, 0),
+    created_doc = if(eventName in ("CreateDocument", "UpdateDocument"), lowercase(doc_name), null),
+    run_doc = if(eventName in ("SendCommand", "CreateAssociation", "UpdateAssociation", "CreateAssociationBatch"), lowercase(doc_name), null),
+    is_denied = if(errorCode in ("AccessDenied", "AccessDeniedException", "UnauthorizedOperation"), 1, 0),
+    is_ext_ip = if(sourceIPAddress !~= "amazonaws\.com$" and not incidr(sourceIPAddress, "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"), 1, 0),
+    is_session = if(eventName = "StartSession", 1, 0)
+| bin _time span = 1h
+| comp
+    sum(n_targets) as instances_targeted,
+    count_distinct(instance_list) as distinct_target_sets,
+    sum(is_session) as sessions,
+    count_distinct(session_tgt) as session_instances,
+    sum(is_wildcard) as wildcard_targets,
+    sum(is_tag_target) as tag_targets,
+    sum(is_shell_doc) as shell_doc_runs,
+    sum(no_output) as runs_without_output,
+    sum(is_assoc) as associations,
+    sum(is_doc_create) as documents_created,
+    sum(is_denied) as denials,
+    sum(is_ext_ip) as external_ip_calls,
+    values(run_doc) as documents_run,
+    values(created_doc) as documents_created_names,
+    values(instance_list) as instances,
+    values(eventName) as events,
+    values(awsRegion) as regions,
+    values(sourceIPAddress) as source_ips,
+    values(userAgent) as user_agents,
+    values(key_id) as access_keys,
+    values(recipientAccountId) as accounts
+  by _time, actor_arn, role_arn
+| alter ran_own_doc = if(documents_created > 0 and documents_created_names intersects documents_run, "YES", "NO")
+| filter instances_targeted >= 5 or session_instances >= 3 or wildcard_targets > 0
+      or (associations > 0 and (wildcard_targets > 0 or tag_targets > 0))
+      or (ran_own_doc = "YES" and (shell_doc_runs > 0 or instances_targeted > 0))
+| alter severity = if(
+    wildcard_targets > 0 and (external_ip_calls > 0 or arraystring(access_keys, ",") ~= "AKIA"), "CRITICAL - SSM command to ALL instances from external IP / long-term key",
+    wildcard_targets > 0, "CRITICAL - SSM command or association targeting every instance (wildcard)",
+    associations > 0, "HIGH - SSM association fanned out by tag (persistent re-execution)",
+    ran_own_doc = "YES", "HIGH - custom SSM document created and executed in the same hour",
+    instances_targeted >= 5 and external_ip_calls > 0, "HIGH - SSM fan-out from a non-AWS IP",
+    instances_targeted >= 5 and runs_without_output > 0, "HIGH - SSM fan-out with command output disabled",
+    session_instances >= 3, "MEDIUM - interactive SSM sessions to multiple instances",
+    "MEDIUM - SSM command fan-out to multiple instances")
+//| filter actor_arn = ""
+| fields _time, severity, actor_arn, role_arn, instances_targeted, session_instances, wildcard_targets, tag_targets, associations, documents_run, documents_created_names, shell_doc_runs, runs_without_output, denials, instances, events, regions, source_ips, user_agents, access_keys, accounts
+| sort asc severity
