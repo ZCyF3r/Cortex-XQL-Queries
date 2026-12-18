@@ -1,0 +1,30 @@
+// OIDC Identity Provider Modified (Thumbprint \ Client ID \ Tags)
+// An attacker can widen an existing provider instead of making a new one: add a client ID (audience) they can mint, swap the thumbprint to their own TLS cert, or delete and recreate.
+// MITRE: T1484.002 — Domain or Tenant Policy Modification: Trust Modification
+
+
+config timeframe = 7d
+| dataset = amazon_aws_raw
+| filter eventSource = "iam.amazonaws.com"
+     and eventName in ("UpdateOpenIDConnectProviderThumbprint", "AddClientIDToOpenIDConnectProvider",
+                       "RemoveClientIDFromOpenIDConnectProvider", "DeleteOpenIDConnectProvider",
+                       "CreateOpenIDConnectProvider", "TagOpenIDConnectProvider")
+| alter
+    provider_arn = coalesce(json_extract_scalar(requestParameters, "$.openIDConnectProviderArn"),
+                            json_extract_scalar(responseElements, "$.openIDConnectProviderArn")),
+    provider_url = json_extract_scalar(requestParameters, "$.url"),
+    client_id = coalesce(json_extract_scalar(requestParameters, "$.clientID"),
+                            to_string(json_extract(requestParameters, "$.clientIDList"))),
+    thumbprints = to_string(json_extract(requestParameters, "$.thumbprintList")),
+    actor_arn = json_extract_scalar(userIdentity, "$.arn"),
+    actor_role = json_extract_scalar(userIdentity, "$.sessionContext.sessionIssuer.arn")
+| filter coalesce(actor_role, actor_arn) not in ("arn:aws:iam::111111111111:role/<terraform-role>")
+| alter severity = if(
+    eventName = "UpdateOpenIDConnectProviderThumbprint", "HIGH - OIDC provider thumbprint replaced",
+    eventName = "AddClientIDToOpenIDConnectProvider", "HIGH - new audience/client ID trusted on OIDC provider",
+    eventName = "CreateOpenIDConnectProvider" and lowercase(coalesce(provider_url, "")) !~= "(token\.actions\.githubusercontent\.com|gitlab\.com|oidc\.eks\.)", "HIGH - OIDC provider for an unexpected issuer",
+    eventName = "DeleteOpenIDConnectProvider", "MEDIUM - OIDC provider deleted",
+    "MEDIUM - OIDC provider changed")
+//| filter actor_arn = ""
+| fields _time, severity, eventName, provider_arn, provider_url, client_id, thumbprints, errorCode, actor_arn, actor_role, recipientAccountId, sourceIPAddress, userAgent
+| sort asc severity
