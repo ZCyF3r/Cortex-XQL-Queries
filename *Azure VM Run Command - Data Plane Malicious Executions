@@ -12,15 +12,12 @@ config timeframe = 7d
     actor_cmd = lowercase(actor_process_command_line),
     child_cmd = lowercase(action_process_image_command_line),
     caus_path = lowercase(causality_actor_process_image_path)
-// Windows: C:\Packages\Plugins\Microsoft.CPlat.Core.RunCommandWindows (v1) / RunCommandHandlerWindows (v2)
-// Linux:   /var/lib/waagent/run-command (v1) / run-command-handler (v2)
 | alter rc_source = if(
     actor_path contains "microsoft.cplat.core.runcommand" or caus_path contains "microsoft.cplat.core.runcommand"
         or actor_cmd contains "microsoft.cplat.core.runcommand", "WINDOWS_RUNCOMMAND",
     actor_cmd ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)"
         or child_cmd ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)", "LINUX_RUNCOMMAND",
     null)
-// Keep direct Run Command activity AND anything descended from it (script → cmd → whoami)
 | filter rc_source != null
      or causality_actor_process_instance_id in (
         dataset = xdr_data
@@ -30,7 +27,6 @@ config timeframe = 7d
               or lowercase(action_process_image_command_line) ~= "/var/lib/waagent/(run-command|microsoft\.cplat\.core\.runcommand)"
         | fields causality_actor_process_instance_id)
 | alter rc_source = coalesce(rc_source, "RUNCOMMAND_DESCENDANT")
-// Skip the extension's own plumbing processes
 | filter lowercase(action_process_image_name) not in ("conhost.exe", "runcommandextension.exe", "runcommandhandlerwindows.exe")
 | alter severity = if(
     child_cmd ~= "(-enc|-encodedcommand|frombase64string|iex|downloadstring|invoke-webrequest|net\.webclient|curl |wget |certutil.*-urlcache|bitsadmin)", "HIGH - Run Command downloading or running encoded content",
@@ -39,11 +35,8 @@ config timeframe = 7d
     child_cmd ~= "(set-mppreference|disablerealtimemonitoring|sc stop|systemctl stop|ufw disable|iptables -f)", "HIGH - Run Command disabling security controls",
     child_cmd ~= "(whoami|net(1)? group|nltest|ipconfig|systeminfo|hostname|uname -a|id$|cat /etc/passwd)", "MEDIUM - Run Command recon",
     "LOW - Run Command execution")
-// Only flagged executions (comment out to review everything Run Command ran)
 | filter severity != "LOW - Run Command execution"
-// Script the command ran from, if it ran one out of the extension's download folder
 | alter script_ref = arrayindex(regextract(child_cmd, "([^\s\"]*download[s]?[\\/][^\s\"]+\.(?:ps1|sh|cmd|bat))"), 0)
-// One row per unique malicious command
 | comp
     count() as executions,
     count_distinct(agent_hostname) as host_count,
@@ -58,5 +51,4 @@ config timeframe = 7d
     min(_time) as first_seen,
     max(_time) as last_seen
   by child_cmd
-//| filter arraystring(hosts, ",") contains ""
 | sort desc host_count
