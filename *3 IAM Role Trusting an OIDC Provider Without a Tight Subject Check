@@ -1,0 +1,33 @@
+// IAM Role Trusting an OIDC Provider Without a Tight Subject Check
+// CreateRole / UpdateAssumeRolePolicy whose trust document has a Federated oidc-provider principal and either no :sub condition at all, a bare "*", repo:* / project_path:*, or an org-wide repo:org/* wildcard. CloudTrail URL-encodes policy documents, so the common escapes are decoded first.
+// MITRE: T1098 — Account Manipulation / T1484.002 — Trust Modification
+
+
+config timeframe = 7d
+| dataset = amazon_aws_raw
+| filter eventSource = "iam.amazonaws.com" and eventName in ("CreateRole", "UpdateAssumeRolePolicy")
+| filter errorCode = null
+| alter
+    role_name = json_extract_scalar(requestParameters, "$.roleName"),
+    raw_doc = coalesce(json_extract_scalar(requestParameters, "$.assumeRolePolicyDocument"),
+                         json_extract_scalar(requestParameters, "$.policyDocument")),
+    actor_arn = json_extract_scalar(userIdentity, "$.arn")
+| alter doc = lowercase(replace(replace(replace(replace(replace(replace(replace(replace(
+              raw_doc, "%22", "\""), "%3A", ":"), "%2F", "/"), "%2C", ","), "%7B", "{"), "%7D", "}"), "%5B", "["), "%5D", "]"))
+| filter doc contains "oidc-provider"
+| alter
+    oidc_host = arrayindex(regextract(doc, "oidc-provider/([^\"]+)\""), 0),
+    sub_value = arrayindex(regextract(doc, ":sub\"\s*:\s*\[?\s*\"([^\"]+)\""), 0),
+    has_sub = if(doc ~= ":sub\"", "YES", "NO"),
+    has_aud = if(doc ~= ":aud\"", "YES", "NO")
+| alter severity = if(
+    has_sub = "NO", "CRITICAL - OIDC trust with NO subject condition (any repo / workload)",
+    sub_value ~= "^\*$" or sub_value ~= "^(repo|project_path):\*", "CRITICAL - OIDC subject wildcard matches every repo",
+    sub_value ~= "^(repo|project_path):[^/]+/\*", "HIGH - org-wide OIDC subject wildcard (any repo or fork in the org)",
+    sub_value contains "*", "MEDIUM - wildcard in OIDC subject (branch / environment)",
+    has_aud = "NO", "MEDIUM - OIDC trust without an audience condition",
+    "LOW - scoped OIDC trust")
+| filter severity != "LOW - scoped OIDC trust"
+//| filter role_name = ""
+| fields _time, severity, eventName, role_name, oidc_host, sub_value, has_sub, has_aud, actor_arn, recipientAccountId, sourceIPAddress, userAgent, doc
+| sort asc severity
