@@ -1,0 +1,35 @@
+// Workload Identity Federation Provider with Weak or No Attribute Condition
+// In GCP the attributeCondition is the subject check. A provider for GitHub with no condition (or one that only checks the issuer) lets every GitHub repo in the world exchange tokens into the pool.
+// MITRE: T1484.002 — Trust Modification / T1098 — Account Manipulation
+
+
+config timeframe = 7d
+| dataset = google_cloud_logging_raw
+| alter
+    method = json_extract_scalar(protoPayload, "$.methodName"),
+    principal = json_extract_scalar(protoPayload, "$.authenticationInfo.principalEmail"),
+    caller_ip = json_extract_scalar(protoPayload, "$.requestMetadata.callerIp"),
+    resource = json_extract_scalar(protoPayload, "$.resourceName"),
+    status = json_extract_scalar(protoPayload, "$.status.code"),
+    pp = to_string(protoPayload)
+| filter method ~= "(?i)WorkloadIdentityPools\.(Create|Update|Undelete)WorkloadIdentityPool(Provider)?$"
+| alter
+    issuer = arrayindex(regextract(pp, "(?i)\"issuerUri\"\s*:\s*\"([^\"]+)\""), 0),
+    condition = arrayindex(regextract(pp, "(?i)\"attributeCondition\"\s*:\s*\"([^\"]*)\""), 0),
+    update_mask = arrayindex(regextract(pp, "(?i)\"updateMask\"\s*:\s*\"([^\"]+)\""), 0),
+    is_provider = if(method contains "Provider", "YES", "NO")
+| alter lcond = lowercase(coalesce(condition, ""))
+| alter
+    expected_issuer = if(issuer = null or lowercase(issuer) ~= "^https://(token\.actions\.githubusercontent\.com|gitlab\.com|container\.googleapis\.com|oidc\.eks\.)", "YES", "NO"),
+    weak_condition = if(is_provider = "YES" and method contains "Create" and (lcond = "" or lcond ~= "^\s*(true|assertion\.iss\s*==)"), "YES", "NO"),
+    cond_wildcard = if(lcond ~= "(startswith|matches|\*)", "YES", "NO"),
+    cond_changed = if(lowercase(coalesce(update_mask, "")) contains "attribute_condition", "YES", "NO")
+| alter severity = if(
+    expected_issuer = "NO", "CRITICAL - workload identity provider for an unexpected issuer",
+    weak_condition = "YES", "CRITICAL - provider created with no / trivial attribute condition",
+    cond_changed = "YES", "HIGH - provider attribute condition changed",
+    cond_wildcard = "YES", "MEDIUM - attribute condition uses prefix/regex matching",
+    "MEDIUM - workload identity pool/provider created or changed")
+//| filter principal = ""
+| fields _time, severity, method, resource, issuer, condition, update_mask, principal, caller_ip, status
+| sort asc severity
