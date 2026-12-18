@@ -37,3 +37,22 @@ config timeframe = 7d
 //| filter agent_hostname = ""
 | fields _time, severity, agent_hostname, agent_os_type, rc_source, actor_process_image_name, executed, action_process_username, script_file, action_file_sha256, actor_process_command_line, causality_actor_process_image_name, causality_actor_process_instance_id
 | sort desc _time
+
+
+
+// Script the command ran from, if it ran one out of the extension's download folder
+| alter script_ref = arrayindex(regextract(child_cmd, "([^\s\"]*download[s]?[\\/][^\s\"]+\.(?:ps1|sh|cmd|bat))"), 0)
+// One row per unique malicious command
+| comp
+    count() as executions,
+    count_distinct(agent_hostname) as host_count,
+    values(agent_hostname) as hosts,
+    values(severity) as severities,
+    values(script_ref) as scripts,
+    values(action_process_image_sha256) as sha256,
+    values(action_process_username) as run_as,
+    min(_time) as first_seen,
+    max(_time) as last_seen
+  by child_cmd
+//| filter arraystring(hosts, ",") contains ""
+| sort desc host_count
