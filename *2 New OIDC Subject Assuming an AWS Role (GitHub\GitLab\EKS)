@@ -1,0 +1,44 @@
+// New OIDC Subject Assuming an AWS Role (GitHub\GitLab\EKS)
+// Every AssumeRoleWithWebIdentity records the token's subject (responseElements.subjectFromWebIdentityToken, e.g. repo:acme/api:ref:refs/heads/main) and provider.
+// MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1199 — Trusted Relationship
+
+
+config timeframe = 15d
+| dataset = amazon_aws_raw
+| filter eventSource = "sts.amazonaws.com" and eventName = "AssumeRoleWithWebIdentity"
+| alter
+    role_arn = json_extract_scalar(requestParameters, "$.roleArn"),
+    session = json_extract_scalar(requestParameters, "$.roleSessionName"),
+    subject = coalesce(json_extract_scalar(responseElements, "$.subjectFromWebIdentityToken"),
+                        json_extract_scalar(userIdentity, "$.userName")),
+    provider = coalesce(json_extract_scalar(responseElements, "$.provider"),
+                        json_extract_scalar(userIdentity, "$.identityProvider")),
+    audience = json_extract_scalar(responseElements, "$.audience"),
+    is_fail = if(errorCode != null, 1, 0)
+| comp
+    min(_time) as first_seen,
+    max(_time) as last_seen,
+    count() as calls,
+    sum(is_fail) as failures,
+    values(errorCode) as error_codes,
+    values(provider) as providers,
+    values(audience) as audiences,
+    values(session) as session_names,
+    values(sourceIPAddress) as source_ips,
+    values(userAgent) as user_agents,
+    values(recipientAccountId) as accounts
+  by role_arn, subject
+| filter timestamp_diff(current_time(), first_seen, "HOUR") <= 24
+| alter lsub = lowercase(subject)
+| alter is_own_org = if(lsub ~= "^(repo|project_path):(acme|acme-platform)/", "YES", "NO")
+| alter severity = if(
+    is_own_org = "NO" and failures = 0, "CRITICAL - role assumed by an OIDC subject outside your orgs",
+    is_own_org = "NO", "HIGH - outside-org OIDC subject probing a role trust",
+    lsub contains ":pull_request", "HIGH - role assumed from a pull_request context (fork/PR abuse)",
+    failures > 0 and failures = calls, "MEDIUM - new subject denied (trust probing)",
+    lsub !~= ":ref:refs/heads/(main|master)$" and lsub !~= ":environment:", "MEDIUM - new subject from a non-default branch / no environment",
+    "LOW - new subject from default branch in your org")
+| filter severity != "LOW - new subject from default branch in your org"
+//| filter role_arn = ""
+| fields severity, role_arn, subject, is_own_org, providers, audiences, calls, failures, error_codes, session_names, source_ips, user_agents, accounts, first_seen, last_seen
+| sort asc severity
