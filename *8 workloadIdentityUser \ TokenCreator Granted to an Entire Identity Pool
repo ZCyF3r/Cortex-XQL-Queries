@@ -1,0 +1,38 @@
+// workloadIdentityUser \ TokenCreator Granted to an Entire Identity Pool
+// Binding roles/iam.workloadIdentityUser (or serviceAccountTokenCreator) to principalSet://…/workloadIdentityPools/<pool>/* lets EVERY identity the pool accepts impersonate the service account.
+// MITRE: T1098.003 — Account Manipulation: Additional Cloud Roles
+
+
+config timeframe = 7d
+| dataset = google_cloud_logging_raw
+| alter
+    method = json_extract_scalar(protoPayload, "$.methodName"),
+    principal = json_extract_scalar(protoPayload, "$.authenticationInfo.principalEmail"),
+    caller_ip = json_extract_scalar(protoPayload, "$.requestMetadata.callerIp"),
+    resource = json_extract_scalar(protoPayload, "$.resourceName"),
+    pp = to_string(protoPayload)
+| filter method ~= "(?i)setiampolicy$"
+| filter pp ~= "(?i)principal(set)?://iam\.googleapis\.com/[^\"]*workloadidentitypools"
+| alter
+    bindings = json_extract_array(protoPayload, "$.serviceData.policyDelta.bindingDeltas")
+| arrayexpand bindings
+| alter
+    b_action = json_extract_scalar(bindings, "$.action"),
+    b_role = json_extract_scalar(bindings, "$.role"),
+    b_member = json_extract_scalar(bindings, "$.member")
+| filter b_action = "ADD" and b_member ~= "(?i)^principal(set)?://iam\.googleapis\.com/.*workloadidentitypools"
+| filter b_role in ("roles/iam.workloadIdentityUser", "roles/iam.serviceAccountTokenCreator", "roles/iam.serviceAccountUser", "roles/owner", "roles/editor")
+| alter
+    pool = arrayindex(regextract(b_member, "(?i)workloadIdentityPools/([^/]+)"), 0),
+    scope_type = if(b_member ~= "/\*$", "ENTIRE_POOL",
+                  if(b_member contains "/attribute.", "ATTRIBUTE_SCOPED",
+                  if(b_member contains "/subject/", "SINGLE_SUBJECT", "OTHER")))
+| alter severity = if(
+    scope_type = "ENTIRE_POOL", "CRITICAL - every identity in the pool can impersonate this service account",
+    b_role in ("roles/owner", "roles/editor"), "HIGH - federated principal granted owner/editor",
+    scope_type = "ATTRIBUTE_SCOPED", "MEDIUM - attribute-scoped federated grant (check the attribute value)",
+    "LOW - single-subject federated grant")
+| filter severity != "LOW - single-subject federated grant"
+//| filter principal = ""
+| fields _time, severity, resource, b_role, b_member, pool, scope_type, principal, caller_ip, method
+| sort asc severity
