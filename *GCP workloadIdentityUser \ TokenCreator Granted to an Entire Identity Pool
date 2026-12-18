@@ -1,4 +1,4 @@
-// workloadIdentityUser \ TokenCreator Granted to an Entire Identity Pool
+// GCP workloadIdentityUser \ TokenCreator Granted to an Entire Identity Pool
 // Binding roles/iam.workloadIdentityUser (or serviceAccountTokenCreator) to principalSet://…/workloadIdentityPools/<pool>/* lets EVERY identity the pool accepts impersonate the service account.
 // MITRE: T1098.003 — Account Manipulation: Additional Cloud Roles
 
@@ -22,6 +22,7 @@ config timeframe = 7d
     b_member = json_extract_scalar(bindings, "$.member")
 | filter b_action = "ADD" and b_member ~= "(?i)^principal(set)?://iam\.googleapis\.com/.*workloadidentitypools"
 | filter b_role in ("roles/iam.workloadIdentityUser", "roles/iam.serviceAccountTokenCreator", "roles/iam.serviceAccountUser", "roles/owner", "roles/editor")
+| filter caller_ip != "gce-internal-ip"
 | alter
     pool = arrayindex(regextract(b_member, "(?i)workloadIdentityPools/([^/]+)"), 0),
     scope_type = if(b_member ~= "/\*$", "ENTIRE_POOL",
