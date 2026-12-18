@@ -1,4 +1,4 @@
-// OIDC Identity Provider Modified (Thumbprint \ Client ID \ Tags)
+// AWS OIDC Identity Provider Modified (Thumbprint \ Client ID \ Tags)
 // An attacker can widen an existing provider instead of making a new one: add a client ID (audience) they can mint, swap the thumbprint to their own TLS cert, or delete and recreate.
 // MITRE: T1484.002 — Domain or Tenant Policy Modification: Trust Modification
 
