@@ -3,7 +3,7 @@
 // MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1550.001 — Application / Access Token / T1199 — Trusted Relationship
 
 
-config timeframe = 35d
+config timeframe = 3d
 | dataset = msft_azure_ad_raw
 | filter servicePrincipalId != null or to_string(signInEventTypes) contains "servicePrincipal"
 | alter
