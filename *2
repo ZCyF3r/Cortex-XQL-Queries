@@ -3,23 +3,17 @@
 // MITRE: T1087.004 — Cloud Account Discovery / T1069.003 — Cloud Groups / T1114.002 — Remote Email Collection
 
 
-config timeframe = 7d
+config timeframe = 3d
 | dataset = cloud_audit_logs
 | filter log_name = "microsoft_graph_activity_logs"
-| filter to_string(caller_ip_geolocation) ~= "(?i)(\bHK\b|\bSG\b|\bCN\b|hong kong|singapore|china)"   // HK / SG / CN only
 | alter
     r = to_string(raw_log),
     url = lowercase(operation_name_orig)
 | alter
     app_id = arrayindex(regextract(r, "(?i)\"appId\"\s*:\s*\"([0-9a-f-]{36})\""), 0),
     http_status = arrayindex(regextract(r, "(?i)\"responseStatusCode\"\s*:\s*\"?(\d{3})"), 0),
-    is_ioc = if(caller_ip in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.135.87.132", "43.135.15.21",
-                               "43.132.198.185", "43.132.192.10", "101.32.202.214", "124.156.107.54",
-                               "43.159.193.195", "129.226.67.248", "150.109.104.46", "101.32.207.229"), 1, 0),
+    is_ioc = if(caller_ip in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.135.87.132", "43.135.15.21", "43.132.198.185", "43.132.192.10", "101.32.202.214", "124.156.107.54", "43.159.193.195", "129.226.67.248", "150.109.104.46", "101.32.207.229", "101.32.76.2", "43.162.132.81", "43.132.131.52"), 1, 0),
     is_tencent = if(caller_ip_asn_org ~= "(?i)tencent", 1, 0)
-| filter app_id in ("<ivanti-graph-app-id>", "<ivanti-exchange-app-id>", "<ivanti-intune-app-id>")
-      or identity_name ~= "(?i)(ivanti|neurons|itsm|heat ?sm|cherwell)"
-      or is_ioc = 1 or is_tencent = 1
 | alter endpoint = if(
     url ~= "/organization", "TENANT",
     url ~= "/directoryroles|/rolemanagement", "PRIV_ROLES",
