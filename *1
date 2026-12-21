@@ -48,8 +48,6 @@ is_ioc = if(ipAddress in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.
     (ioc_ip = 1 or hk_cn_sg = 1) and successes > 0, "CRITICAL - Ivanti app signed in from IOC / HK-CN-SG infrastructure",
     failures > 0 and successes > 0 and last_success >= first_fail, "HIGH - failed then successful sign-in from same IP (harvested secret working)",
     new_ip = "YES" and successes > 0, "HIGH - Ivanti app signed in from an IP never seen before 17 Dec",
-    ioc_ip = 1 or hk_cn_sg = 1, "HIGH - IOC / HK-CN-SG sign-in attempts against Ivanti app (all failed)",
-    secret_failures > 0, "MEDIUM - invalid / expired secret attempts against Ivanti app",
-    "MEDIUM - new IP, failures only")
+    ioc_ip = 1 or hk_cn_sg = 1, "HIGH - IOC / HK-CN-SG sign-in attempts against Ivanti app (all failed)")
 | fields severity, app_name, appId, ipAddress, countries, new_ip, ioc_ip, successes, failures, secret_failures, error_codes, failure_reasons, resources, credential_key_ids, first_seen, last_seen
 | sort asc severity
