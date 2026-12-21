@@ -1,5 +1,6 @@
 // Ivanti ITSM App Querying Directory and Mailboxes via Microsoft Graph
 // Classifies each request by endpoint: tenant / users / directory roles (recon) and messages / mailFolders (mail content), keeps HTTP status (403s = permission probing), and scores per app per hour.
+// Article: https://thehackernews.com/2026/12/ivanti-takes-cloud-itsm-offline-after.html
 // MITRE: T1087.004 — Cloud Account Discovery / T1069.003 — Cloud Groups / T1114.002 — Remote Email Collection
 
 
