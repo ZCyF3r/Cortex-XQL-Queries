@@ -1,0 +1,57 @@
+// Ivanti ITSM Entra App Signing In from New IP \ Tencent IOC \ HK-CN-SG
+// Service principal sign-ins for Ivanti-linked apps, grouped per app + IP. Uses a 30-day baseline before 17 Dec: an IP the app never used before that date is "new".
+// MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1550.001 — Application / Access Token / T1199 — Trusted Relationship
+
+
+config timeframe = 35d
+| dataset = msft_azure_ad_raw
+| filter servicePrincipalId != null or to_string(signInEventTypes) contains "servicePrincipal"
+| alter
+    app_name = coalesce(servicePrincipalName, appDisplayName),
+    err = json_extract_scalar(to_string(status), "$.errorCode"),
+    reason = json_extract_scalar(to_string(status), "$.failureReason"),
+    country = json_extract_scalar(to_string(location), "$.countryOrRegion"),
+    key_id = to_string(servicePrincipalCredentialKeyId)
+//| filter appId in ("<ivanti-graph-app-id>", "<ivanti-exchange-app-id>", "<ivanti-intune-app-id>")
+//      or app_name ~= "(?i)(ivanti|neurons|itsm|heat ?sm|cherwell)"
+| alter
+    is_success = if(err = "0", 1, 0),
+    is_secret_fail = if(err in ("7000215", "7000222", "7000112", "700016", "7000027"), 1, 0),
+    is_fail = if(err != null and err != "0", 1, 0),
+    is_ioc = if(ipAddress in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.135.87.132", "43.135.15.21",
+                                  "43.132.198.185", "43.132.192.10", "101.32.202.214", "124.156.107.54",
+                                  "43.159.193.195", "129.226.67.248", "150.109.104.46", "101.32.207.229"), 1, 0),
+    is_geo = if(country in ("HK", "CN", "SG"), 1, 0),
+    since_incident = if(_time >= parse_timestamp("%Y-%m-%d %H:%M:%S", "2026-12-17 00:00:00"), 1, 0)
+| alter
+    ok_time = if(is_success = 1, _time, null),
+    fail_time = if(is_fail = 1, _time, null)
+| comp
+    min(_time) as first_seen,
+    max(_time) as last_seen,
+    sum(since_incident) as events_since_dec17,
+    sum(is_success) as successes,
+    sum(is_fail) as failures,
+    sum(is_secret_fail) as secret_failures,
+    max(is_ioc) as ioc_ip,
+    max(is_geo) as hk_cn_sg,
+    min(fail_time) as first_fail,
+    max(ok_time) as last_success,
+    values(err) as error_codes,
+    values(reason) as failure_reasons,
+    values(country) as countries,
+    values(resourceDisplayName) as resources,
+    values(key_id) as credential_key_ids
+  by appId, app_name, ipAddress
+| filter events_since_dec17 > 0
+| alter new_ip = if(first_seen >= parse_timestamp("%Y-%m-%d %H:%M:%S", "2026-12-17 00:00:00"), "YES", "NO")
+| filter new_ip = "YES" or ioc_ip = 1 or hk_cn_sg = 1 or secret_failures > 0
+| alter severity = if(
+    (ioc_ip = 1 or hk_cn_sg = 1) and successes > 0, "CRITICAL - Ivanti app signed in from IOC / HK-CN-SG infrastructure",
+    failures > 0 and successes > 0 and last_success >= first_fail, "HIGH - failed then successful sign-in from same IP (harvested secret working)",
+    new_ip = "YES" and successes > 0, "HIGH - Ivanti app signed in from an IP never seen before 17 Dec",
+    ioc_ip = 1 or hk_cn_sg = 1, "HIGH - IOC / HK-CN-SG sign-in attempts against Ivanti app (all failed)",
+    secret_failures > 0, "MEDIUM - invalid / expired secret attempts against Ivanti app",
+    "MEDIUM - new IP, failures only")
+| fields severity, app_name, appId, ipAddress, countries, new_ip, ioc_ip, successes, failures, secret_failures, error_codes, failure_reasons, resources, credential_key_ids, first_seen, last_seen
+| sort asc severity
