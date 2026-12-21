@@ -3,7 +3,7 @@
 // MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1550.001 — Application / Access Token / T1199 — Trusted Relationship
 
 
-config timeframe = 35d
+config timeframe = 3d
 | dataset = msft_azure_ad_raw
 | filter servicePrincipalId != null or to_string(signInEventTypes) contains "servicePrincipal"
 | alter
@@ -18,9 +18,7 @@ config timeframe = 35d
     is_success = if(err = "0", 1, 0),
     is_secret_fail = if(err in ("7000215", "7000222", "7000112", "700016", "7000027"), 1, 0),
     is_fail = if(err != null and err != "0", 1, 0),
-    is_ioc = if(ipAddress in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.135.87.132", "43.135.15.21",
-                                  "43.132.198.185", "43.132.192.10", "101.32.202.214", "124.156.107.54",
-                                  "43.159.193.195", "129.226.67.248", "150.109.104.46", "101.32.207.229"), 1, 0),
+is_ioc = if(ipAddress in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.135.87.132", "43.135.15.21", "43.132.198.185", "43.132.192.10", "101.32.202.214", "124.156.107.54", "43.159.193.195", "129.226.67.248", "150.109.104.46", "101.32.207.229", "101.32.76.2", "43.162.132.81", "43.132.131.52"), 1, 0),
     is_geo = if(country in ("HK", "CN", "SG"), 1, 0),
     since_incident = if(_time >= parse_timestamp("%Y-%m-%d %H:%M:%S", "2026-12-17 00:00:00"), 1, 0)
 | alter
@@ -53,6 +51,5 @@ config timeframe = 35d
     ioc_ip = 1 or hk_cn_sg = 1, "HIGH - IOC / HK-CN-SG sign-in attempts against Ivanti app (all failed)",
     secret_failures > 0, "MEDIUM - invalid / expired secret attempts against Ivanti app",
     "MEDIUM - new IP, failures only")
-//| filter appId = ""
 | fields severity, app_name, appId, ipAddress, countries, new_ip, ioc_ip, successes, failures, secret_failures, error_codes, failure_reasons, resources, credential_key_ids, first_seen, last_seen
 | sort asc severity
