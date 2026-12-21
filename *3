@@ -1,0 +1,37 @@
+// Ivanti ITSM Entra Apps on New Credentials, Owners or Permissions
+// With an app's secret in hand the attacker can try to keep access after you rotate: add their own secret or certificate, add an owner, or widen permissions. Entra directory audit events against Ivanti-linked apps since 17 Dec.
+// MITRE: T1098.001 — Additional Cloud Credentials / T1098.003 — Additional Cloud Roles
+
+
+config timeframe = 3d
+| dataset = cloud_audit_logs
+| filter cloud_provider = ENUM.Azure
+| filter operation_name_orig ~= "(?i)^(update application.*certificates and secrets management|add service principal credentials|remove service principal credentials|add owner to (application|service principal)|add app role assignment to service principal|add delegated permission grant|consent to application|update application|update service principal)"
+| alter
+    raw = to_string(raw_log),
+    target_name = json_extract_scalar(r, "$.targetResources[0].displayName"),
+    target_id = json_extract_scalar(r, "$.targetResources[0].id"),
+    target_app = arrayindex(regextract(r, "(?i)appid\W+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"), 0),
+    is_ioc = if(caller_ip in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.135.87.132", "43.135.15.21",
+                                   "43.132.198.185", "43.132.192.10", "101.32.202.214", "124.156.107.54",
+                                   "43.159.193.195", "129.226.67.248", "150.109.104.46", "101.32.207.229"), 1, 0),
+    is_tencent = if(caller_ip_asn_org ~= "(?i)tencent", 1, 0)
+| alter
+    change = if(
+        operation_name_orig ~= "(?i)(certificates and secrets|add service principal credentials)", "CREDENTIAL_ADDED",
+        operation_name_orig ~= "(?i)remove service principal credentials", "CREDENTIAL_REMOVED",
+        operation_name_orig ~= "(?i)add owner", "OWNER_ADDED",
+        operation_name_orig ~= "(?i)(app role assignment|delegated permission|consent)", "PERMISSION_GRANTED",
+        raw ~= "(?i)(requiredresourceaccess|federatedidentitycredential|keycredentials|passwordcredentials)", "APP_CONFIG_SENSITIVE",
+        "APP_UPDATED"),
+    app_initiator = if(identity_name not contains "@", "YES", "NO")
+| filter change != "APP_UPDATED"
+| alter severity = if(
+    is_ioc = 1 or is_tencent = 1, "CRITICAL - Ivanti app changed from IOC / Tencent infrastructure",
+    change = "CREDENTIAL_ADDED" and app_initiator = "YES", "CRITICAL - application added a credential to an Ivanti app (self-persistence)",
+    change in ("OWNER_ADDED", "PERMISSION_GRANTED"), "HIGH - owner or permission added to Ivanti app",
+    change = "APP_CONFIG_SENSITIVE", "HIGH - sensitive Ivanti app config changed (permissions / federated or key credentials)",
+    change = "CREDENTIAL_ADDED", "MEDIUM - credential added to Ivanti app (verify it is your rotation)",
+    "LOW - credential removed (expected during rotation)")
+| fields _time, severity, change, operation_name_orig, target_name, target_app, target_id, identity_name, app_initiator, caller_ip, caller_ip_asn_org, user_agent, operation_status
+| sort asc severity
