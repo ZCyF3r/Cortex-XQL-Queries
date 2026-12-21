@@ -1,5 +1,6 @@
 // Ivanti ITSM Entra App Signing In from New IP \ Tencent IOC \ HK-CN-SG
 // Service principal sign-ins for Ivanti-linked apps, grouped per app + IP. Uses a 30-day baseline before 17 Dec: an IP the app never used before that date is "new".
+// Article: https://thehackernews.com/2026/12/ivanti-takes-cloud-itsm-offline-after.html
 // MITRE: T1078.004 — Valid Accounts: Cloud Accounts / T1550.001 — Application / Access Token / T1199 — Trusted Relationship
 
 
