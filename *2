@@ -1,0 +1,61 @@
+// Ivanti ITSM App Querying Directory and Mailboxes via Microsoft Graph
+// Classifies each request by endpoint: tenant / users / directory roles (recon) and messages / mailFolders (mail content), keeps HTTP status (403s = permission probing), and scores per app per hour.
+// MITRE: T1087.004 — Cloud Account Discovery / T1069.003 — Cloud Groups / T1114.002 — Remote Email Collection
+
+
+config timeframe = 3d
+| dataset = cloud_audit_logs
+| filter log_name = "microsoft_graph_activity_logs"
+| alter
+    raw = to_string(raw_log),
+    url = lowercase(operation_name_orig)
+| alter
+    app_id = arrayindex(regextract(r, "(?i)\"appId\"\s*:\s*\"([0-9a-f-]{36})\""), 0),
+    http_status = arrayindex(regextract(r, "(?i)\"responseStatusCode\"\s*:\s*\"?(\d{3})"), 0),
+    is_ioc  = if(caller_ip in ("43.135.41.35", "43.135.19.148", "43.129.162.44", "43.135.87.132", "43.135.15.21",
+                               "43.132.198.185", "43.132.192.10", "101.32.202.214", "124.156.107.54",
+                               "43.159.193.195", "129.226.67.248", "150.109.104.46", "101.32.207.229"), 1, 0),
+    is_tencent = if(caller_ip_asn_org ~= "(?i)tencent", 1, 0)
+| filter app_id in ("<ivanti-graph-app-id>", "<ivanti-exchange-app-id>", "<ivanti-intune-app-id>")
+      or identity_name ~= "(?i)(ivanti|neurons|itsm|heat ?sm|cherwell)"
+      or is_ioc = 1 or is_tencent = 1
+| alter endpoint = if(
+    url ~= "/organization", "TENANT",
+    url ~= "/directoryroles|/rolemanagement", "PRIV_ROLES",
+    url ~= "/(messages|mailfolders)|/sendmail", "MAIL",
+    url ~= "/users|/groups", "DIRECTORY",
+    url ~= "/(applications|serviceprincipals|oauth2permissiongrants)", "APPS",
+    url ~= "/devicemanagement|/devices", "DEVICES",
+    "OTHER")
+| alter
+    is_denied = if(http_status in ("401", "403"), 1, 0),
+    mail_req = if(endpoint = "MAIL", 1, 0),
+    recon_req = if(endpoint in ("TENANT", "PRIV_ROLES", "DIRECTORY", "APPS"), 1, 0),
+    mail_user = if(endpoint = "MAIL", arrayindex(regextract(url, "/users/([^/]+)/"), 0), null)
+| bin _time span = 1h
+| comp
+    count() as requests,
+    count_distinct(endpoint) as endpoint_types,
+    values(endpoint) as endpoints,
+    sum(recon_req) as recon_requests,
+    sum(mail_req) as mail_requests,
+    count_distinct(mail_user) as mailboxes_read,
+    sum(is_denied) as denied,
+    max(is_ioc) as ioc_ip,
+    max(is_tencent) as tencent_asn,
+    values(caller_ip) as source_ips,
+    values(caller_ip_asn_org) as asn_orgs,
+    values(user_agent) as user_agents,
+    values(http_status) as statuses
+  by _time, app_id, identity_name
+| alter severity = if(
+    ioc_ip = 1 or tencent_asn = 1, "CRITICAL - Graph requests from Ivanti IOC / Tencent infrastructure",
+    mail_requests > 0 and recon_requests > 0, "HIGH - Ivanti app did directory recon AND read mail in one hour",
+    arraystring(endpoints, ",") contains "PRIV_ROLES", "HIGH - Ivanti app enumerated directory roles",
+    mailboxes_read >= 3, "HIGH - Ivanti app read multiple mailboxes",
+    denied >= 10, "MEDIUM - Ivanti app hitting 401/403s (permission probing)",
+    endpoint_types >= 3, "MEDIUM - Ivanti app touching many Graph areas",
+    "LOW - Ivanti app Graph activity")
+| filter severity != "LOW - Ivanti app Graph activity"     // comment out to baseline normal integration traffic
+| fields _time, severity, identity_name, app_id, requests, endpoints, recon_requests, mail_requests, mailboxes_read, denied, statuses, source_ips, asn_orgs, user_agents
+| sort asc severity
