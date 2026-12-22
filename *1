@@ -1,0 +1,44 @@
+config timeframe = 7d
+| dataset = xdr_data
+| filter event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+| alter img = lowercase(action_process_image_name),
+        cmd = lowercase(action_process_image_command_line)
+| filter img = "notepad.exe"
+      or (img in ("msedge.exe", "chrome.exe", "brave.exe", "firefox.exe")
+          and cmd ~= "copilot|m365\.cloud\.microsoft|office\.com|sharepoint\.com|1ty\.me|onetimesecret|privnote|pastebin|--auto-open-devtools")
+| join type = inner (
+    dataset = xdr_data
+    | filter event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+         and lowercase(action_process_image_name) = "quickassist.exe"
+    // Group starts into 2h blocks on a copy of _time, so qa_start / qa_last stay real launch times
+    | alter qa_time = _time, qa_block = _time
+    | bin qa_block span = 2h
+    | comp min(qa_time) as qa_start, max(qa_time) as qa_last by agent_hostname, qa_block
+  ) as qa qa.agent_hostname = agent_hostname
+// From the first start in the block until 2h after the last one
+| filter _time >= qa_start and timestamp_diff(_time, qa_last, "MINUTE") <= 120
+| alter
+    is_copilot = if(cmd ~= "copilot|m365\.cloud\.microsoft|office\.com|sharepoint\.com", 1, 0),
+    is_relay   = if(cmd ~= "1ty\.me|onetimesecret|privnote|pastebin", 1, 0),
+    is_devtools = if(cmd contains "--auto-open-devtools", 1, 0),
+    is_notepad = if(img = "notepad.exe", 1, 0),
+    line = concat(format_timestamp("%H:%M:%S", _time), " ", img, " ", arrayindex(regextract(coalesce(action_process_image_command_line, ""), "^(.{0,200})"), 0))
+| comp
+    min(qa_start) as quick_assist_start,
+    count() as launches,
+    sum(is_copilot) as copilot_opens,
+    sum(is_relay) as relay_opens,
+    sum(is_devtools) as devtools_opens,
+    sum(is_notepad) as notepad_opens,
+    values(line) as timeline
+  by agent_hostname, actor_effective_username, qa_start
+| alter severity = if(
+    relay_opens > 0, "CRITICAL - paste site opened during Quick Assist (token hand-off)",
+    devtools_opens > 0, "HIGH - browser opened with DevTools during Quick Assist",
+    copilot_opens > 0 and notepad_opens > 0, "HIGH - Copilot/M365 opened + Notepad during Quick Assist (Ontinue pattern)",
+    copilot_opens > 0, "MEDIUM - Copilot/M365 opened during Quick Assist",
+    "LOW - Notepad opened during Quick Assist")
+//| filter agent_hostname = ""
+| fields severity, agent_hostname, actor_effective_username, quick_assist_start, launches, copilot_opens,
+         devtools_opens, relay_opens, notepad_opens, timeline
+| sort asc severity
