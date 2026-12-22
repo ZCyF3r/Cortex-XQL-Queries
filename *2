@@ -1,0 +1,38 @@
+config timeframe = 7d
+| dataset = xdr_data
+| filter (event_type = ENUM.PROCESS and event_sub_type = ENUM.PROCESS_START
+          and lowercase(action_process_image_name) = "quickassist.exe")
+      or (event_type in (ENUM.NETWORK, ENUM.STORY)
+          and lowercase(coalesce(dns_query_name, action_external_hostname, "")) ~= "(copilot\.microsoft\.com|m365\.cloud\.microsoft|copilot\.cloud\.microsoft|substrate\.office\.com|1ty\.me|onetimesecret\.com|privnote\.com|pastebin\.com|paste\.ee|rentry\.co)")
+| alter host_name = lowercase(coalesce(dns_query_name, action_external_hostname, ""))
+| alter
+    is_qa      = if(event_type = ENUM.PROCESS, 1, 0),
+    is_copilot = if(host_name ~= "(copilot|m365\.cloud\.microsoft|substrate\.office\.com)", 1, 0),
+    is_relay   = if(host_name ~= "(1ty\.me|onetimesecret|privnote|pastebin|paste\.ee|rentry)", 1, 0),
+    qa_time    = if(event_type = ENUM.PROCESS, _time, null),
+    relay_time = if(host_name ~= "(1ty\.me|onetimesecret|privnote|pastebin|paste\.ee|rentry)", _time, null),
+    relay_host = if(host_name ~= "(1ty\.me|onetimesecret|privnote|pastebin|paste\.ee|rentry)", host_name, null)
+| bin _time span = 2h
+| comp
+    sum(is_qa) as quick_assist_starts,
+    sum(is_copilot) as copilot_lookups,
+    sum(is_relay) as relay_lookups,
+    min(qa_time) as first_quick_assist,
+    min(relay_time) as first_relay,
+    values(relay_host) as relay_sites,
+    values(actor_effective_username) as users,
+    values(actor_process_image_name) as processes
+  by _time, agent_hostname
+| filter quick_assist_starts > 0
+| alter relay_after_qa = if(first_relay != null and first_relay >= first_quick_assist, "YES", "NO")
+| alter severity = if(
+    relay_after_qa = "YES" and copilot_lookups > 0, "CRITICAL - Quick Assist → Copilot → paste-relay site (token theft chain)",
+    relay_after_qa = "YES", "HIGH - Quick Assist session followed by a paste-relay site",
+    copilot_lookups > 0, "MEDIUM - Quick Assist session with Copilot / M365 opened",
+    "LOW - Quick Assist session")
+// TUNE: drop LOW if your IT team uses Quick Assist routinely
+| filter severity != "LOW - Quick Assist session"
+//| filter agent_hostname = ""
+| fields _time, severity, agent_hostname, users, quick_assist_starts, first_quick_assist, copilot_lookups,
+         relay_lookups, relay_sites, first_relay, processes
+| sort asc severity
