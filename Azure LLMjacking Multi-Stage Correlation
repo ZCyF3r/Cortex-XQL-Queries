@@ -1,5 +1,5 @@
 // Azure LLMjacking Multi-Stage Correlation
-// One identity hitting 2+ distinct LLMjacking stages inside a day — key harvest, AI enablement, model deployment, content filter or logging tampering, AI role grant, GPU/quota grab. Highest-fidelity query in the set; use Q1–Q7 for the per-stage detail.
+// One identity hitting 2+ distinct LLMjacking stages inside a day — key harvest, AI enablement, model deployment, content filter or logging tampering, AI role grant, GPU/quota grab.
 // MITRE: T1496 — Resource Hijacking (multi-stage)
 
 
