@@ -1,17 +1,24 @@
-// Hunt 3: Iterative Probe Files & Trial-and-Error Webshell Loops
-config case_sensitive = false timeframe = 7d
+// ARTEX Endpoint Probe & Iterative Webshell Artifacts
+// Detects literal artex-probe file writes, ArtexProbe strings, and rapid sequential webshell drops
+// MITRE: T1505.003 - Server Software Component: Web Shell; T1083 - File and Directory Discovery
+
+
+config case_sensitive = false timeframe = 14d
 | dataset = xdr_data
-| filter event_type = ENUM.FILE
-  and (action_file_name ~= "(?i)artex-probe-[0-9]+"
-       or action_file_name ~= "(?i)\.(jsp|jspx|php|aspx)$")
-| comp count() as write_count,
+| filter event_type in (ENUM.FILE, ENUM.PROCESS)
+  and (action_file_name ~= "(?i)(artex[-_]?probe[-_]?[0-9]*)"
+       or action_process_command_line ~= "(?i)(artex[-_]?probe|artexprobe)"
+       or (event_type = ENUM.FILE and action_file_name ~= "(?i)\.(jsp|jspx|php|aspx)$"
+           and actor_process_image_name ~= "(?i)(java|w3wp|httpd|apache2|nginx|tomcat|cmd|sh|bash|powershell)(\.exe)?$"))
+| comp count() as event_count,
        count_distinct(action_file_name) as distinct_files,
        values(action_file_name) as file_names,
+       values(action_file_path) as file_paths,
+       values(action_process_command_line) as sample_cmds,
        min(_time) as first_seen,
        max(_time) as last_seen
-  by agent_hostname, actor_process_image_name, actor_primary_username, action_file_path
-| alter span_sec = timestamp_diff(last_seen, first_seen, "SECOND")
-| filter distinct_files >= 3 and span_sec <= 300
-| fields first_seen, last_seen, span_sec, agent_hostname, actor_primary_username,
-         actor_process_image_name, action_file_path, write_count, distinct_files, file_names
-| sort desc distinct_files
+  by agent_hostname, actor_primary_username, actor_process_image_name
+| filter file_names ~= "(?i)artex" or sample_cmds ~= "(?i)artex" or distinct_files >= 3
+| fields first_seen, last_seen, agent_hostname, actor_primary_username, actor_process_image_name,
+         event_count, distinct_files, file_names, file_paths, sample_cmds
+| sort desc first_seen
