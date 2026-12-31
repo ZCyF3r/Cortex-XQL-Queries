@@ -1,0 +1,25 @@
+// AOF Multi-Service & Multi-Region AWS Enumeration Sweep
+// Detects single identities sweeping broad AWS services and regions in a compressed timeframe
+// MITRE: T1580 - Cloud Infrastructure Discovery; T1526 - Cloud Service Discovery
+
+
+config case_sensitive = false timeframe = 7d
+| dataset = amazon_aws_raw
+| filter sourceIPAddress != "AWS Internal" and sourceIPAddress not contains "amazonaws.com"
+| filter eventName ~= "^(List|Describe|Get)"
+| alter actor_arn = json_extract_scalar(userIdentity, "$.arn"),
+        access_key = json_extract_scalar(userIdentity, "$.accessKeyId")
+| comp count() as call_count,
+       count_distinct(eventSource) as distinct_services,
+       count_distinct(awsRegion) as distinct_regions,
+       count_distinct(eventName) as distinct_apis,
+       values(eventSource) as services_touched,
+       values(sourceIPAddress) as source_ips,
+       values(userAgent) as user_agents,
+       min(_time) as first_seen,
+       max(_time) as last_seen
+  by actor_arn, access_key
+| alter span_sec = timestamp_diff(last_seen, first_seen, "SECOND")
+| filter distinct_services >= 8 and distinct_regions >= 4 and span_sec <= 600
+| fields first_seen, last_seen, span_sec, actor_arn, access_key, call_count, distinct_services, distinct_regions, distinct_apis, source_ips, user_agents, services_touched
+| sort desc distinct_services
