@@ -1,5 +1,5 @@
-// ARTEX Endpoint Probe & Iterative Webshell Artifacts
-// Detects literal artex-probe file writes, ArtexProbe strings, and rapid sequential webshell drops
+// ARTEX Endpoint Probe
+// Detects literal artex-probe file writes or ArtexProbe strings
 // MITRE: T1505.003 - Server Software Component: Web Shell; T1083 - File and Directory Discovery
 
 
