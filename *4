@@ -1,0 +1,25 @@
+// AOF S3 Baseline Probing & Spoofed Scanner User-Agents
+// Detects deliberate nonexistent S3 key calibration probes and spoofed security-scan/artex user agents
+// MITRE: T1595.002 - Active Scanning: Vulnerability Scanning; T1530 - Data from Cloud Storage
+
+
+config case_sensitive = false timeframe = 14d
+| dataset = amazon_aws_raw
+| filter sourceIPAddress != "AWS Internal" and sourceIPAddress not contains "amazonaws.com"
+| alter actor_arn = json_extract_scalar(userIdentity, "$.arn"),
+        access_key = json_extract_scalar(userIdentity, "$.accessKeyId"),
+        s3_key = json_extract_scalar(requestParameters, "$.key"),
+        s3_bucket = json_extract_scalar(requestParameters, "$.bucketName")
+| filter s3_key ~= "(?i)(zzz[-_]?nonexistent|notexist[-_]?xyz|nonexistent[-_]?[a-z0-9]{3,})"
+      or userAgent ~= "(?i)(artex[-/]?[0-9]|security[-_]?scan|authorized[-_]?scan)"
+| comp count() as hit_count,
+       values(eventName) as apis,
+       values(s3_bucket) as buckets,
+       values(s3_key) as probed_keys,
+       values(userAgent) as user_agents,
+       values(sourceIPAddress) as source_ips,
+       min(_time) as first_seen,
+       max(_time) as last_seen
+  by actor_arn, access_key
+| fields first_seen, last_seen, actor_arn, access_key, hit_count, apis, buckets, probed_keys, user_agents, source_ips
+| sort desc hit_count
