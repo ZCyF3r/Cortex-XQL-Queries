@@ -1,0 +1,26 @@
+// AOF Cognito Self-Registration & Credential Harvesting
+// Detects external IPs chaining Cognito SignUp/ConfirmSignUp with GetCredentialsForIdentity
+// MITRE: T1136.003 - Create Account: Cloud Account; T1550.001 - Application Access Token
+
+
+config case_sensitive = false timeframe = 14d
+| dataset = amazon_aws_raw
+| filter eventSource in ("cognito-idp.amazonaws.com", "cognito-identity.amazonaws.com")
+  and eventName in ("SignUp", "ConfirmSignUp", "InitiateAuth", "GetId", "GetCredentialsForIdentity")
+  and sourceIPAddress != "AWS Internal" and sourceIPAddress not contains "amazonaws.com"
+| alter is_signup = if(eventName in ("SignUp", "ConfirmSignUp"), 1, 0),
+        is_creds = if(eventName in ("GetCredentialsForIdentity", "GetId"), 1, 0),
+        pool_id = coalesce(json_extract_scalar(requestParameters, "$.identityPoolId"), json_extract_scalar(requestParameters, "$.clientId"))
+| comp count() as total_events,
+       sum(is_signup) as signup_events,
+       sum(is_creds) as cred_events,
+       values(eventName) as apis,
+       values(pool_id) as pools,
+       values(userAgent) as user_agents,
+       min(_time) as first_seen,
+       max(_time) as last_seen
+  by sourceIPAddress
+| alter span_sec = timestamp_diff(last_seen, first_seen, "SECOND")
+| filter signup_events >= 1 and cred_events >= 1 and span_sec <= 900
+| fields first_seen, last_seen, span_sec, sourceIPAddress, total_events, signup_events, cred_events, pools, apis, user_agents
+| sort desc total_events
