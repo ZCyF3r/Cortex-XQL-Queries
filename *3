@@ -1,0 +1,17 @@
+// Hunt 3: Iterative Probe Files & Trial-and-Error Webshell Loops
+config case_sensitive = false timeframe = 7d
+| dataset = xdr_data
+| filter event_type = ENUM.FILE
+  and (action_file_name ~= "(?i)artex-probe-[0-9]+"
+       or action_file_name ~= "(?i)\.(jsp|jspx|php|aspx)$")
+| comp count() as write_count,
+       count_distinct(action_file_name) as distinct_files,
+       values(action_file_name) as file_names,
+       min(_time) as first_seen,
+       max(_time) as last_seen
+  by agent_hostname, actor_process_image_name, actor_primary_username, action_file_path
+| alter span_sec = timestamp_diff(last_seen, first_seen, "SECOND")
+| filter distinct_files >= 3 and span_sec <= 300
+| fields first_seen, last_seen, span_sec, agent_hostname, actor_primary_username,
+         actor_process_image_name, action_file_path, write_count, distinct_files, file_names
+| sort desc distinct_files
