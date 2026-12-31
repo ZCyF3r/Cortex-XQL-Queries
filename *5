@@ -1,5 +1,5 @@
-// Rule: ARTEX AWS DryRun & Instance-Profile Probing Artifacts
-// Description: Detects explicit DryRun permission checks and invalid iamInstanceProfile escalation probes
+// ARTEX AWS DryRun & Instance-Profile Probing Artifacts
+// Detects explicit DryRun permission checks and invalid iamInstanceProfile escalation probes
 // MITRE: T1580 - Cloud Infrastructure Discovery; T1548 - Abuse Elevation Control Mechanism
 
 
@@ -9,9 +9,9 @@ config case_sensitive = false timeframe = 7d
       or (eventName in ("RunInstances", "AssociateIamInstanceProfile", "ReplaceIamInstanceProfileAssociation")
           and (errorCode in ("InvalidParameterValue", "Client.InvalidParameterValue")
                or errorMessage contains "iamInstanceProfile"))
-| alter actor_arn  = json_extract_scalar(userIdentity, "$.arn"),
+| alter actor_arn = json_extract_scalar(userIdentity, "$.arn"),
         access_key = json_extract_scalar(userIdentity, "$.accessKeyId"),
-        profile    = json_extract_scalar(requestParameters, "$.iamInstanceProfile")
+        profile = json_extract_scalar(requestParameters, "$.iamInstanceProfile")
 | comp count() as probe_count,
        count_distinct(eventName) as distinct_apis,
        values(eventName) as apis,
@@ -22,7 +22,6 @@ config case_sensitive = false timeframe = 7d
        max(_time) as last_seen
   by actor_arn, access_key
 | alter span_sec = timestamp_diff(last_seen, first_seen, "SECOND")
-| filter probe_count >= 3 and span_sec <= 300
-| fields first_seen, last_seen, span_sec, actor_arn, access_key, probe_count,
-         distinct_apis, apis, errors, tested_profiles, source_ips
+| filter probe_count >= 100 and span_sec <= 300
+| fields first_seen, last_seen, span_sec, actor_arn, access_key, probe_count, distinct_apis, apis, errors, tested_profiles, source_ips
 | sort desc probe_count
