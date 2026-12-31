@@ -1,19 +1,29 @@
-// Hunt 5: AWS Recon Burst Correlated with Sensitive Post-Exploitation APIs
-config case_sensitive = false timeframe = 7d
+// AOF Intent ID & Self-Label Artifacts in AWS CloudTrail
+// Identifies framework Intent IDs (i<digits>) and ArtexProbe strings in STS, IAM, SSM, and S3 metadata
+// MITRE: T1078.004 - Valid Accounts: Cloud Accounts; T1550.001 - Application Access Token
+
+
+config case_sensitive = false timeframe = 14d
 | dataset = amazon_aws_raw
-| alter actor_arn  = json_extract_scalar(userIdentity, "$.arn"),
-        access_key = json_extract_scalar(userIdentity, "$.accessKeyId"),
-        is_probe   = if(errorCode contains "DryRun" or errorCode in ("AccessDenied", "Client.UnauthorizedOperation"), 1, 0),
-        is_priv    = if(eventName in ("AssumeRole", "CreateAccessKey", "AttachRolePolicy", "PutRolePolicy",
-                                      "CreateLoginProfile", "GetSecretValue", "Decrypt"), 1, 0)
-| filter is_probe = 1 or is_priv = 1
-| comp sum(is_probe) as probe_events,
-       sum(is_priv) as priv_events,
-       values(if(is_priv = 1, eventName, null)) as priv_apis,
+| filter eventName in ("AssumeRole", "SendCommand", "CreateUser", "CreateRole", "CreateBucket", "CreateAccessKey")
+| alter actor_arn    = json_extract_scalar(userIdentity, "$.arn"),
+        access_key   = json_extract_scalar(userIdentity, "$.accessKeyId"),
+        session_name = json_extract_scalar(requestParameters, "$.roleSessionName"),
+        ssm_comment  = json_extract_scalar(requestParameters, "$.comment"),
+        iam_user     = json_extract_scalar(requestParameters, "$.userName"),
+        iam_role     = json_extract_scalar(requestParameters, "$.roleName"),
+        bucket_name  = json_extract_scalar(requestParameters, "$.bucketName")
+| alter artifact_str = coalesce(session_name, ssm_comment, iam_user, iam_role, bucket_name)
+| filter artifact_str ~= "(?i)(artex[-_]?probe|artexprobe)"
+      or artifact_str ~= "(?i)(^|[-_])i[0-9]{3,6}($|[-_])"
+| comp count() as hit_count,
+       count_distinct(artifact_str) as distinct_artifacts,
+       values(artifact_str) as artifacts,
+       values(eventName) as apis,
        values(sourceIPAddress) as source_ips,
+       values(userAgent) as user_agents,
        min(_time) as first_seen,
        max(_time) as last_seen
   by actor_arn, access_key
-| filter probe_events >= 10 and priv_events >= 1
-| fields first_seen, last_seen, actor_arn, access_key, probe_events, priv_events, priv_apis, source_ips
-| sort desc priv_events
+| fields first_seen, last_seen, actor_arn, access_key, hit_count, distinct_artifacts, artifacts, apis, source_ips, user_agents
+| sort desc hit_count
