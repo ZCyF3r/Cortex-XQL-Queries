@@ -1,0 +1,26 @@
+// AOF GCP Harness Fingerprints (Intent IDs & Spoofed User-Agents)
+// Detects ARTEX/Cairn Intent IDs (i<digits>) or spoofed scanner user-agents in GCP Audit Logs
+// MITRE: T1595.002 - Active Scanning; T1078.004 - Valid Accounts: Cloud Accounts
+
+
+config case_sensitive = false timeframe = 14d
+| dataset = gcp_audit_logs
+| alter method_name = json_extract_scalar(protoPayload, "$.methodName"),
+        principal = json_extract_scalar(protoPayload, "$.authenticationInfo.principalEmail"),
+        resource_name = json_extract_scalar(protoPayload, "$.resourceName"),
+        caller_ip = json_extract_scalar(protoPayload, "$.requestMetadata.callerIp"),
+        user_agent = json_extract_scalar(protoPayload, "$.requestMetadata.callerSuppliedUserAgent")
+| filter caller_ip != "private" and caller_ip != "gce-internal-ip"
+| filter resource_name ~= "(?i)(artex[-_]?probe|artexprobe)"
+      or resource_name ~= "(?i)(^|[-_/])i[0-9]{4,6}($|[-_/])"
+      or user_agent ~= "(?i)(artex[-/]?[0-9]|security[-_]?scan|authorized[-_]?scan)"
+| comp count() as hit_count,
+       values(method_name) as methods,
+       values(resource_name) as resources,
+       values(caller_ip) as caller_ips,
+       values(user_agent) as user_agents,
+       min(_time) as first_seen,
+       max(_time) as last_seen
+  by principal
+| fields first_seen, last_seen, principal, hit_count, methods, resources, caller_ips, user_agents
+| sort desc hit_count
