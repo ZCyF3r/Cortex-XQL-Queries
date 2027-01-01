@@ -1,4 +1,4 @@
-// AOF S3 Baseline Probing & Spoofed Scanner User-Agents
+// ARTEX S3 Baseline Probing & Spoofed Scanner User-Agents
 // Detects deliberate nonexistent S3 key calibration probes and spoofed security-scan/artex user agents
 // MITRE: T1595.002 - Active Scanning: Vulnerability Scanning; T1530 - Data from Cloud Storage
 
