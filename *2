@@ -1,10 +1,10 @@
-// AOF GCP Harness Fingerprints (Intent IDs & Spoofed User-Agents)
+// ARTEX GCP Fingerprints (Intent IDs & Spoofed User-Agents)
 // Detects ARTEX/Cairn Intent IDs (i<digits>) or spoofed scanner user-agents in GCP Audit Logs
 // MITRE: T1595.002 - Active Scanning; T1078.004 - Valid Accounts: Cloud Accounts
 
 
 config case_sensitive = false timeframe = 14d
-| dataset = gcp_audit_logs
+| dataset = google_cloud_logging_raw 
 | alter method_name = json_extract_scalar(protoPayload, "$.methodName"),
         principal = json_extract_scalar(protoPayload, "$.authenticationInfo.principalEmail"),
         resource_name = json_extract_scalar(protoPayload, "$.resourceName"),
