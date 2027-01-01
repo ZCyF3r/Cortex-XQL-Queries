@@ -1,5 +1,5 @@
-// AOF CloudWatch Logs Secret Mining via Long-Term Access Keys
-// Detects AKIA keys searching CloudWatch Logs for secrets, tokens, passwords, or keys
+// AOF CloudWatch Logs Secret Mining via Long-Term Access Keys (CI/CD Excluded)
+// Detects non-automation AKIA keys searching CloudWatch Logs for secrets, tokens, passwords, or keys
 // MITRE: T1552.001 - Unsecured Credentials: Credentials In Files; T1530 - Data from Cloud Storage
 
 
@@ -10,10 +10,13 @@ config case_sensitive = false timeframe = 14d
   and sourceIPAddress != "AWS Internal" and sourceIPAddress not contains "amazonaws.com"
 | alter actor_arn = json_extract_scalar(userIdentity, "$.arn"),
         access_key = json_extract_scalar(userIdentity, "$.accessKeyId"),
-        filter_pattern = json_extract_scalar(requestParameters, "$.filterPattern"),
+        filter_pat = json_extract_scalar(requestParameters, "$.filterPattern"),
         query_str = json_extract_scalar(requestParameters, "$.queryString"),
         log_group = json_extract_scalar(requestParameters, "$.logGroupName")
-| alter search_expr  = coalesce(filter_pat, query_str)
+| alter search_expr = coalesce(filter_pat, query_str)
+| filter actor_arn !~= "(?i)(jenkins|terraform|github|gitlab|circleci|bitbucket|codebuild|codepipeline|ansible|packer|atlantis|argocd|harness|bamboo|teamcity|azure[-_]?devops|datadog|splunk|sumologic|newrelic|fluentd|fluentbit|logstash|wiz|prisma|orca|ci[-_]?cd|deploy|automation|pipeline)"
+  and coalesce(userAgent, "") !~= "(?i)(terraform|jenkins|ansible|packer|datadog|splunk|fluentd|fluent-bit|logstash|github-actions|gitlab-runner)"
+// | filter actor_arn not in ("<>")
 | filter access_key ~= "^AKIA"
   and (search_expr ~= "(?i)(secret|password|passwd|token|apikey|api_key|akia|bearer|private_key|authorization)"
        or eventName = "FilterLogEvents")
