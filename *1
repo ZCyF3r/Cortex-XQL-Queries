@@ -1,0 +1,29 @@
+// AOF GCP Permission Probing (testIamPermissions & PERMISSION_DENIED Bursts)
+// Detects compressed permission mapping via testIamPermissions or rapid PERMISSION_DENIED sweeps
+// MITRE: T1580 - Cloud Infrastructure Discovery; T1069.003 - Permission Groups Discovery: Cloud Groups
+
+
+config case_sensitive = false timeframe = 7d
+| dataset = gcp_audit_logs
+| alter method_name = json_extract_scalar(protoPayload, "$.methodName"),
+        service_name = json_extract_scalar(protoPayload, "$.serviceName"),
+        principal = json_extract_scalar(protoPayload, "$.authenticationInfo.principalEmail"),
+        caller_ip = json_extract_scalar(protoPayload, "$.requestMetadata.callerIp"),
+        user_agent = json_extract_scalar(protoPayload, "$.requestMetadata.callerSuppliedUserAgent"),
+        status_code = json_extract_scalar(protoPayload, "$.status.code")
+| filter caller_ip != "private" and caller_ip != "gce-internal-ip"
+| filter method_name ~= "(?i)testIamPermissions$" or status_code = "7"
+| filter principal !~= "(?i)(terraform|jenkins|github|gitlab|wiz|prisma|orca|cloudbuild|gserviceaccount\.com$)"
+| comp count() as probe_count,
+       count_distinct(service_name) as distinct_services,
+       count_distinct(method_name) as distinct_methods,
+       values(method_name) as methods,
+       values(caller_ip) as caller_ips,
+       values(user_agent) as user_agents,
+       min(_time) as first_seen,
+       max(_time) as last_seen
+  by principal
+| alter span_sec = timestamp_diff(last_seen, first_seen, "SECOND")
+| filter probe_count >= 25 and distinct_services >= 3 and span_sec <= 300
+| fields first_seen, last_seen, span_sec, principal, probe_count, distinct_services, distinct_methods, caller_ips, user_agents, methods
+| sort desc probe_count
