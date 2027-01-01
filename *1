@@ -4,7 +4,7 @@
 
 
 config case_sensitive = false timeframe = 7d
-| dataset = gcp_audit_logs
+| dataset = google_cloud_logging_raw 
 | alter method_name = json_extract_scalar(protoPayload, "$.methodName"),
         service_name = json_extract_scalar(protoPayload, "$.serviceName"),
         principal = json_extract_scalar(protoPayload, "$.authenticationInfo.principalEmail"),
