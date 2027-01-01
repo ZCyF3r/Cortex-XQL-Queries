@@ -20,6 +20,7 @@ config case_sensitive = false timeframe = 14d
 | filter access_key ~= "^AKIA"
   and (search_expr ~= "(?i)(secret|password|passwd|token|apikey|api_key|akia|bearer|private_key|authorization)"
        or eventName = "FilterLogEvents")
+| filter search_expr != null
 | comp count() as query_count,
        count_distinct(log_group) as distinct_log_groups,
        values(log_group) as log_groups,
